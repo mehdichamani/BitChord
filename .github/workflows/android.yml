@@ -1,65 +1,109 @@
-name: Android Release APK
+name: Android Release APK (arm64-v8a)
 
+# Fork-only build. Upstream's release workflow builds every ABI and all three
+# apps; this one produces just the phone APK for 64-bit ARM, so a test build is
+# quick and the artifact stays small. It lives on the fork's main branch and is
+# never part of a pull request.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or tag to build (leave empty for main)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   build-prod-release:
     runs-on: ubuntu-latest
 
     steps:
-    - name: Checkout Repository
-      uses: actions/checkout@v4
+      - name: Checkout selected ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
-    - name: Set up JDK 17
-      uses: actions/setup-java@v4
-      with:
-        java-version: '17'
-        distribution: 'temurin'
-        cache: gradle
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: temurin
+          cache: gradle
 
-    - name: Setup Secrets (Keystore & local.properties)
-      run: |
-        echo "LASTFM_API_KEY=${{ secrets.LASTFM_API_KEY }}" > local.properties
-        echo "LASTFM_SECRET=${{ secrets.LASTFM_SECRET }}" >> local.properties
-        echo "LISTEN_TOGETHER_SERVER=${{ secrets.LISTEN_TOGETHER_SERVER }}" >> local.properties
+      - name: Prepare signing and build properties
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+          LISTEN_TOGETHER_SERVER: ${{ secrets.LISTEN_TOGETHER_SERVER }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_BASE64"
+          test -n "$KEYSTORE_PASSWORD"
+          test -n "$KEY_ALIAS"
+          test -n "$KEY_PASSWORD"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > bitchord-release.p12
+          {
+            printf '%s\n' 'storeFile=bitchord-release.p12'
+            printf 'storePassword=%s\n' "$KEYSTORE_PASSWORD"
+            printf 'keyAlias=%s\n' "$KEY_ALIAS"
+            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
+          } > keystore.properties
+          {
+            printf 'LASTFM_API_KEY=%s\n' "$LASTFM_API_KEY"
+            printf 'LASTFM_SECRET=%s\n' "$LASTFM_SECRET"
+            printf 'LISTEN_TOGETHER_SERVER=%s\n' "$LISTEN_TOGETHER_SERVER"
+          } > local.properties
 
-        echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > bitchord-release.jks
-        {
-          echo "storeFile=bitchord-release.jks"
-          echo "storePassword=${{ secrets.KEYSTORE_PASSWORD }}"
-          echo "keyAlias=${{ secrets.KEY_ALIAS }}"
-          echo "keyPassword=${{ secrets.KEY_PASSWORD }}"
-        } > keystore.properties
+      - name: Grant execute permission for Gradle wrapper
+        run: chmod +x gradlew
 
-    - name: Grant execute permission for gradlew
-      run: chmod +x gradlew
+      # AGP filters the ABI splits from this property, so the native build and
+      # the APK output only cover arm64-v8a. The output file name is left to
+      # AGP, which is why the glob below is the plain one the upstream release
+      # workflow uses — naming it *arm64-v8a* matched nothing.
+      #
+      # The watch APK is skipped too: the phone's bundleWearApk task would
+      # otherwise depend on :wearos:assembleProdRelease, which this build never
+      # runs when it targets :app alone.
+      # The shared modules carry the lyric-store and translation tests, which
+      # the APK build does not run on its own.
+      - name: Run shared unit tests
+        run: ./gradlew :shared:jvmTest :sharedUi:jvmTest --no-daemon
 
-    - name: Build Signed Prod Release APK
-      run: ./gradlew assembleProdRelease
+      # testOnly=false is what Android Studio passes for a normal deploy. Without
+      # it AGP marks injected builds as test-only and Android refuses to install
+      # them ("Installing debug applications is disabled").
+      - name: Build signed arm64-v8a production APK
+        run: ./gradlew :app:assembleProdRelease --no-daemon -Pbitchord.bundleWear=false -Pandroid.injected.build.abi=arm64-v8a -Pandroid.injected.testOnly=false
 
-    - name: Upload APK Artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: bitchord-prod-release-signed
-        path: app/build/outputs/apk/prod/release/*.apk
+      # Fail here rather than hand out an APK the device will reject.
+      - name: Verify the APK is installable
+        run: |
+          set -euo pipefail
+          apk=$(find app/build -type f -name '*.apk' | head -1)
+          test -n "$apk"
+          echo "APK: $apk"
+          aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
+          "$aapt2" dump badging "$apk" | head -3
+          if "$aapt2" dump xmltree --file AndroidManifest.xml "$apk" | grep -q 'android:testOnly.*0xffffffff'; then
+            echo "::error::APK is marked testOnly; the device will refuse to install it"
+            exit 1
+          fi
 
-    # Built by the same assembleProdRelease, with the same key. The watch app
-    # only pairs with a phone app signed by the same key, so a prod watch APK
-    # for these phone builds can only come from here, never a local build.
-    - name: Upload Wear OS APK Artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: bitchord-wear-prod-release-signed
-        path: wearos/build/outputs/apk/prod/release/*.apk
-
-    # The same assembleProdRelease builds the TV app too, with the same key, so
-    # release TV APKs come from this run instead of a local machine.
-    - name: Upload Android TV APK Artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: bitchord-tv-prod-release-signed
-        path: tv/build/outputs/apk/prod/release/*.apk
-        if-no-files-found: error
+      # The ABI property makes AGP package into intermediates rather than the
+      # usual outputs/apk directory, so both are offered to the uploader.
+      - name: Upload signed arm64-v8a production APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: bitchord-prod-release-arm64-v8a
+          path: |
+            app/build/outputs/**/*.apk
+            app/build/intermediates/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 30
