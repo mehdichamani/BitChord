@@ -64,8 +64,9 @@ jobs:
         run: chmod +x gradlew
 
       # AGP filters the ABI splits from this property, so the native build and
-      # the APK output only cover arm64-v8a. The upload glob below is the final
-      # guard: even if a universal APK is produced, it is not uploaded.
+      # the APK output only cover arm64-v8a. The output file name is left to
+      # AGP, which is why the glob below is the plain one the upstream release
+      # workflow uses — naming it *arm64-v8a* matched nothing.
       #
       # The watch APK is skipped too: the phone's bundleWearApk task would
       # otherwise depend on :wearos:assembleProdRelease, which this build never
@@ -77,6 +78,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: bitchord-prod-release-arm64-v8a
-          path: app/build/outputs/apk/prod/release/*arm64-v8a*.apk
+          path: app/build/outputs/apk/prod/release/*.apk
           if-no-files-found: error
           retention-days: 30
