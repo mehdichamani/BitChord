@@ -1,5 +1,9 @@
-name: Android Release APK
+name: Android Release APK (arm64-v8a)
 
+# Fork-only build. Upstream's release workflow builds every ABI and all three
+# apps; this one produces just the phone APK for 64-bit ARM, so a test build is
+# quick and the artifact stays small. It lives on the fork's main branch and is
+# never part of a pull request.
 on:
   workflow_dispatch:
 
@@ -52,29 +56,16 @@ jobs:
       - name: Grant execute permission for Gradle wrapper
         run: chmod +x gradlew
 
-      - name: Build signed production APK
-        run: ./gradlew assembleProdRelease --no-daemon
+      # AGP filters the ABI splits from this property, so the native build and
+      # the APK output only cover arm64-v8a. The upload glob below is the final
+      # guard: even if a universal APK is produced, it is not uploaded.
+      - name: Build signed arm64-v8a production APK
+        run: ./gradlew :app:assembleProdRelease --no-daemon -Pandroid.injected.build.abi=arm64-v8a
 
-      - name: Upload signed production APK
+      - name: Upload signed arm64-v8a production APK
         uses: actions/upload-artifact@v4
         with:
-          name: bitchord-prod-release-signed
-          path: app/build/outputs/apk/prod/release/*.apk
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload signed Wear OS APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: bitchord-wear-prod-release-signed
-          path: wearos/build/outputs/apk/prod/release/*.apk
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload signed Android TV APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: bitchord-tv-prod-release-signed
-          path: tv/build/outputs/apk/prod/release/*.apk
+          name: bitchord-prod-release-arm64-v8a
+          path: app/build/outputs/apk/prod/release/*arm64-v8a*.apk
           if-no-files-found: error
           retention-days: 30
