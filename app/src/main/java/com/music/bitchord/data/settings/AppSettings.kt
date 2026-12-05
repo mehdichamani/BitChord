@@ -772,6 +772,19 @@ object AppSettings {
     val lyricsSources = MutableStateFlow(LyricsSource.offered.toSet())
 
     /**
+     * Keep the lyrics and translation found while downloading a track.
+     *
+     * Separate from [syncedLyrics], which is about the player screen. A
+     * download is the one moment the words are being fetched over a connection
+     * that was already good enough to pull the audio down, so this is where
+     * they are saved for the offline copy — see `DownloadedLyrics`. On by
+     * default, because it is what makes a downloaded track show its words with
+     * the connection off; the translation it may fetch sends lyric text to a
+     * translation service, which is why the switch exists.
+     */
+    val downloadLyrics = MutableStateFlow(true)
+
+    /**
      * The order [lyricsSources] are asked in — see [LyricsRepository][com.music.bitchord.data.lyrics.LyricsRepository]:
      * every enabled source is asked at once, but a higher-priority one still
      * pending is never preempted by a lower one that happened to answer first.
@@ -1351,6 +1364,7 @@ object AppSettings {
             )
         }.getOrDefault(LastPlayerScreen.MAIN)
         syncedLyrics.value = prefs.getBoolean(KEY_SYNCED_LYRICS, true)
+        downloadLyrics.value = prefs.getBoolean(KEY_DOWNLOAD_LYRICS, true)
         lyricsSources.value = readLyricsSources()
         lyricsSourceOrder.value = readLyricsSourceOrder()
         prioritizeSyllableSync.value = prefs.getBoolean(KEY_PRIORITIZE_SYLLABLE_SYNC, false)
@@ -1965,6 +1979,11 @@ object AppSettings {
     fun setSyncedLyrics(value: Boolean) {
         syncedLyrics.value = value
         prefs.edit().putBoolean(KEY_SYNCED_LYRICS, value).apply()
+    }
+
+    fun setDownloadLyrics(value: Boolean) {
+        downloadLyrics.value = value
+        prefs.edit().putBoolean(KEY_DOWNLOAD_LYRICS, value).apply()
     }
 
     fun setLyricsSources(value: Set<LyricsSource>) {
@@ -2820,6 +2839,7 @@ object AppSettings {
     private const val KEY_LEGACY_MESH_GRADIENT = "legacy_mesh_gradient"
     private const val KEY_LAST_PLAYER_SCREEN = "last_player_screen"
     private const val KEY_SYNCED_LYRICS = "synced_lyrics"
+    private const val KEY_DOWNLOAD_LYRICS = "download_lyrics"
     private const val KEY_LYRICS_SOURCES = "lyrics_sources"
     private const val KEY_LYRICS_SOURCES_SEEN = "lyrics_sources_seen"
     private const val KEY_LYRICS_SOURCE_ORDER = "lyrics_source_order"

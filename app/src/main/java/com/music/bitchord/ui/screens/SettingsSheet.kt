@@ -285,6 +285,7 @@ fun SettingsScreen(
     val hideLyricsPreview by AppSettings.hideLyricsPreview.collectAsStateWithLifecycle()
     val lyricsSources by AppSettings.lyricsSources.collectAsStateWithLifecycle()
     val translationLanguage by AppSettings.translationLanguage.collectAsStateWithLifecycle()
+    val downloadLyrics by AppSettings.downloadLyrics.collectAsStateWithLifecycle()
     val theme by AppSettings.themeMode.collectAsStateWithLifecycle()
     val appFont by AppSettings.appFont.collectAsStateWithLifecycle()
     val sessionId by AppSettings.audioSessionId.collectAsStateWithLifecycle()
@@ -1618,6 +1619,21 @@ fun SettingsScreen(
                         },
                         trailing = { Chevron() },
                         onClick = onTranslationLanguage,
+                    )
+                }
+                val downloadLyricsTitle = stringResource(R.string.download_lyrics)
+                row(downloadLyricsTitle, "lyrics", "download", "offline") {
+                    SettingsRow(
+                        icon = SfIcons.Downloaded,
+                        title = downloadLyricsTitle,
+                        subtitle = stringResource(R.string.download_lyrics_subtitle),
+                        trailing = {
+                            IosSwitch(
+                                checked = downloadLyrics,
+                                onCheckedChange = AppSettings::setDownloadLyrics,
+                            )
+                        },
+                        onClick = { AppSettings.setDownloadLyrics(!downloadLyrics) },
                     )
                 }
             }
