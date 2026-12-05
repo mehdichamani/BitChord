@@ -111,6 +111,7 @@ import com.music.bitchord.data.OfflinePlaylists
 import com.music.bitchord.data.canvas.CanvasRepository
 import com.music.bitchord.data.innertube.InnertubeParser
 import com.music.bitchord.data.YtMusicRepository
+import com.music.bitchord.data.lyrics.DownloadedLyrics
 import com.music.bitchord.data.lyrics.EmbeddedLyrics
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricsRepository
@@ -9848,10 +9849,15 @@ class PlaybackService : MediaLibraryService() {
         serviceLyricsJob?.cancel()
         serviceLyricsJob = scope.launch(Dispatchers.IO) {
             val localUri = currentSong.localUri
+            // The download's own copy is the first place to look: it carries
+            // the word timings the download saved, and it is present when the
+            // connection is off and the container had nowhere to put them.
+            val saved = DownloadedLyrics.lyrics(currentSong.videoId)
             val embedded = localUri?.let { EmbeddedLyrics.forUri(this@PlaybackService, it) }
             // The file's plain words don't end the lookup: a source may have
             // them synced, which is all a lock-screen line can follow.
-            var lines: List<LyricLine>? = embedded?.takeIf(EmbeddedLyrics::isSynced)
+            var lines: List<LyricLine>? = saved?.takeIf(EmbeddedLyrics::isSynced)
+                ?: embedded?.takeIf(EmbeddedLyrics::isSynced)
             if (lines == null) {
                 val found = LyricsRepository.lyrics(
                     videoId = currentSong.videoId,
@@ -9863,7 +9869,10 @@ class PlaybackService : MediaLibraryService() {
                     order = AppSettings.lyricsSourceOrder.value,
                     prioritizeSyllableSync = AppSettings.prioritizeSyllableSync.value,
                 )
-                lines = found?.lines?.takeIf(EmbeddedLyrics::isSynced) ?: embedded ?: found?.lines
+                lines = found?.lines?.takeIf(EmbeddedLyrics::isSynced)
+                    ?: saved
+                    ?: embedded
+                    ?: found?.lines
             }
             withContext(Dispatchers.Main) {
                 serviceLyrics = lines
