@@ -66,8 +66,12 @@ jobs:
       # AGP filters the ABI splits from this property, so the native build and
       # the APK output only cover arm64-v8a. The upload glob below is the final
       # guard: even if a universal APK is produced, it is not uploaded.
+      #
+      # The watch APK is skipped too: the phone's bundleWearApk task would
+      # otherwise depend on :wearos:assembleProdRelease, which this build never
+      # runs when it targets :app alone.
       - name: Build signed arm64-v8a production APK
-        run: ./gradlew :app:assembleProdRelease --no-daemon -Pandroid.injected.build.abi=arm64-v8a
+        run: ./gradlew :app:assembleProdRelease --no-daemon -Pbitchord.bundleWear=false -Pandroid.injected.build.abi=arm64-v8a
 
       - name: Upload signed arm64-v8a production APK
         uses: actions/upload-artifact@v4
