@@ -71,6 +71,11 @@ jobs:
       # The watch APK is skipped too: the phone's bundleWearApk task would
       # otherwise depend on :wearos:assembleProdRelease, which this build never
       # runs when it targets :app alone.
+      # The shared modules carry the lyric-store and translation tests, which
+      # the APK build does not run on its own.
+      - name: Run shared unit tests
+        run: ./gradlew :shared:jvmTest :sharedUi:jvmTest --no-daemon
+
       - name: Build signed arm64-v8a production APK
         run: ./gradlew :app:assembleProdRelease --no-daemon -Pbitchord.bundleWear=false -Pandroid.injected.build.abi=arm64-v8a
 
