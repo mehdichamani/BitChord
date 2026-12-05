@@ -76,8 +76,25 @@ jobs:
       - name: Run shared unit tests
         run: ./gradlew :shared:jvmTest :sharedUi:jvmTest --no-daemon
 
+      # testOnly=false is what Android Studio passes for a normal deploy. Without
+      # it AGP marks injected builds as test-only and Android refuses to install
+      # them ("Installing debug applications is disabled").
       - name: Build signed arm64-v8a production APK
-        run: ./gradlew :app:assembleProdRelease --no-daemon -Pbitchord.bundleWear=false -Pandroid.injected.build.abi=arm64-v8a
+        run: ./gradlew :app:assembleProdRelease --no-daemon -Pbitchord.bundleWear=false -Pandroid.injected.build.abi=arm64-v8a -Pandroid.injected.testOnly=false
+
+      # Fail here rather than hand out an APK the device will reject.
+      - name: Verify the APK is installable
+        run: |
+          set -euo pipefail
+          apk=$(find app/build -type f -name '*.apk' | head -1)
+          test -n "$apk"
+          echo "APK: $apk"
+          aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
+          "$aapt2" dump badging "$apk" | head -3
+          if "$aapt2" dump xmltree --file AndroidManifest.xml "$apk" | grep -q 'android:testOnly.*0xffffffff'; then
+            echo "::error::APK is marked testOnly; the device will refuse to install it"
+            exit 1
+          fi
 
       # The ABI property makes AGP package into intermediates rather than the
       # usual outputs/apk directory, so both are offered to the uploader.
