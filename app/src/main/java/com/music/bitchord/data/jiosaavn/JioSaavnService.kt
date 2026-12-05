@@ -132,7 +132,8 @@ object JioSaavnService {
     private val client by lazy {
         HttpClient(OkHttp) {
             // Share the app's client (and therefore its proxy selector) rather
-            // than opening a second, unproxied connection pool.
+            // than opening a second, unproxied connection pool. The shared
+            // transport client already carries the Offline Mode interceptor.
             engine { preconfigured = Http.transportClient }
             install(ContentNegotiation) { json(json) }
             install(HttpTimeout) {
