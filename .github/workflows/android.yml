@@ -79,10 +79,16 @@ jobs:
       - name: Build signed arm64-v8a production APK
         run: ./gradlew :app:assembleProdRelease --no-daemon -Pbitchord.bundleWear=false -Pandroid.injected.build.abi=arm64-v8a
 
+      - name: Locate the built APK
+        run: |
+          echo "workspace: $GITHUB_WORKSPACE"
+          find app/build -type f -name '*.apk' -print | sort || true
+          find app/build/outputs -maxdepth 6 -print | sort | head -200 || true
+
       - name: Upload signed arm64-v8a production APK
         uses: actions/upload-artifact@v4
         with:
           name: bitchord-prod-release-arm64-v8a
-          path: app/build/outputs/apk/prod/release/*.apk
+          path: app/build/outputs/**/*.apk
           if-no-files-found: error
           retention-days: 30
