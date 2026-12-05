@@ -1,6 +1,7 @@
 package com.music.bitchord.data.sources.module
 
 import android.util.Log
+import com.music.bitchord.data.Http
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.sources.readBounded
 import com.dokar.quickjs.QuickJs
@@ -134,9 +135,10 @@ internal object QuickJsExecutor {
      */
     private val syncHttpClient by lazy {
         // Derived from the shared transport so module fetch() follows the same
-        // proxy routing table as addon and playback requests. The transport,
-        // not [Http.client]: a module is untrusted code and must never be
-        // handed the WebDAV credential that client attaches.
+        // proxy routing table as addon and playback requests (and inherits
+        // its Offline Mode interceptor). The transport, not [Http.client]: a
+        // module is untrusted code and must never be handed the WebDAV
+        // credential that client attaches.
         Http.transportClient.newBuilder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
