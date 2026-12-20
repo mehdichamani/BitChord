@@ -1,13 +1,10 @@
 package com.music.bitchord.download
 
 import android.media.MediaCodec
-import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import com.music.bitchord.data.DebugLog as Log
-import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 
 /**
@@ -92,7 +89,8 @@ internal object Mp3TagWriter {
 /**
  * Turns a special download's raw audio into its final MP3: decode whatever
  * container arrived (Opus, FLAC, AAC…) to PCM with MediaCodec, then encode
- * MP3 at 320 kbps with the platform encoder when the device has one.
+ * MP3 at 320 kbps with the bundled LAME — most devices ship MP3 decoders
+ * only, so no platform encoder can be relied on.
  *
  * Two passes through a PCM file in the cache rather than one interleaved
  * codec pump: each pass is a single-codec loop that cannot deadlock on
@@ -104,36 +102,41 @@ internal object Mp3TagWriter {
 internal object Mp3Exporter {
 
     private const val TAG = "BitChord"
-    private const val BIT_RATE = 320_000
+    private const val BIT_RATE_KBPS = 320
+
+    /**
+     * LAME, bundled: the platform ships MP3 decoders almost everywhere and
+     * an encoder almost nowhere (measured on a Galaxy S24 Ultra — its
+     * codec XMLs list decoders only), so the encoder this export relies on
+     * is the JNI library built in CMakeLists, not a device codec.
+     */
+    private val libraryLoaded = runCatching { System.loadLibrary("bitchord_mp3") }.isSuccess
+
+    private external fun nativeEncode(
+        pcmPath: String,
+        mp3Path: String,
+        sampleRate: Int,
+        channels: Int,
+        bitRateKbps: Int,
+    ): Int
 
     fun export(input: File, outputPart: File, id3: ByteArray, cacheDir: File) {
+        if (!libraryLoaded) error("MP3 encoder library failed to load")
         val pcm = File(cacheDir, "mp3-export-${System.nanoTime()}.pcm")
+        val frames = File(cacheDir, "mp3-frames-${System.nanoTime()}.mp3")
         try {
             val (sampleRate, channels) = decodeToPcm(input, pcm)
-            val encoderName = findMp3Encoder()
-                ?: error("MP3 encoder is not available on this device")
-            Log.d(TAG, "exporting ${input.name} to MP3 with $encoderName")
+            Log.d(TAG, "exporting ${input.name} to MP3")
+            val code = nativeEncode(pcm.absolutePath, frames.absolutePath, sampleRate, channels, BIT_RATE_KBPS)
+            if (code != 0) error("MP3 encoder failed ($code)")
             FileOutputStream(outputPart).buffered().use { out ->
                 if (id3.isNotEmpty()) out.write(id3)
-                encodePcm(pcm, out, encoderName, sampleRate, channels)
+                frames.inputStream().use { it.copyTo(out) }
             }
         } finally {
             pcm.delete()
+            frames.delete()
         }
-    }
-
-    /** The first platform MP3 encoder, or null when the device has none. */
-    internal fun findMp3Encoder(): String? {
-        val list = runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS) }.getOrNull()
-            ?: return null
-        for (info in list.codecInfos) {
-            if (!info.isEncoder) continue
-            val types = runCatching { info.supportedTypes }.getOrNull() ?: continue
-            if (types.any { it.equals(MediaFormat.MIMETYPE_AUDIO_MPEG, ignoreCase = true) }) {
-                return info.name
-            }
-        }
-        return null
     }
 
     private fun decodeToPcm(input: File, pcmOut: File): Pair<Int, Int> {
@@ -231,80 +234,4 @@ internal object Mp3Exporter {
         }
     }
 
-    private fun encodePcm(
-        pcmIn: File,
-        out: BufferedOutputStream,
-        encoderName: String,
-        sampleRate: Int,
-        channels: Int,
-    ) {
-        val encoder = MediaCodec.createByCodecName(encoderName)
-        try {
-            val format = MediaFormat.createAudioFormat(
-                MediaFormat.MIMETYPE_AUDIO_MPEG, sampleRate, channels,
-            ).apply {
-                setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE)
-            }
-            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            encoder.start()
-            val info = MediaCodec.BufferInfo()
-            var inputDone = false
-            var finished = false
-            FileInputStream(pcmIn).buffered().use { pcm ->
-                while (!finished) {
-                    if (!inputDone) {
-                        val inIndex = encoder.dequeueInputBuffer(10_000)
-                        if (inIndex >= 0) {
-                            val buffer = encoder.getInputBuffer(inIndex)
-                            if (buffer == null) {
-                                encoder.queueInputBuffer(
-                                    inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM,
-                                )
-                                inputDone = true
-                            } else {
-                                val chunk = ByteArray(buffer.capacity())
-                                val read = pcm.read(chunk)
-                                if (read <= 0) {
-                                    encoder.queueInputBuffer(
-                                        inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM,
-                                    )
-                                    inputDone = true
-                                } else {
-                                    buffer.clear()
-                                    buffer.put(chunk, 0, read)
-                                    encoder.queueInputBuffer(inIndex, 0, read, 0, 0)
-                                }
-                            }
-                        }
-                    }
-                    val outIndex = encoder.dequeueOutputBuffer(info, 0)
-                    when (outIndex) {
-                        MediaCodec.INFO_OUTPUT_FORMAT_CHANGED,
-                        MediaCodec.INFO_TRY_AGAIN_LATER,
-                        MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED,
-                        -> Unit
-                        else -> {
-                            if (outIndex >= 0) {
-                                val buffer = encoder.getOutputBuffer(outIndex)
-                                if (buffer != null && info.size > 0) {
-                                    buffer.position(info.offset)
-                                    buffer.limit(info.offset + info.size)
-                                    val bytes = ByteArray(info.size)
-                                    buffer.get(bytes)
-                                    out.write(bytes)
-                                }
-                                encoder.releaseOutputBuffer(outIndex, false)
-                                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                                    finished = true
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } finally {
-            runCatching { encoder.stop() }
-            runCatching { encoder.release() }
-        }
-    }
 }
