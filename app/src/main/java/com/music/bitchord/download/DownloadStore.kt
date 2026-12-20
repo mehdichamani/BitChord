@@ -559,7 +559,7 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
     /** The public folder a special download's audio belongs in, by container. */
     internal fun originalRelativePath(extension: String): String =
         if (extension.equals("webm", ignoreCase = true)) {
-            "${Environment.DIRECTORY_DOWNLOAD}/$FOLDER/$ORIGINAL_FOLDER"
+            "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER/$ORIGINAL_FOLDER"
         } else {
             "${Environment.DIRECTORY_MUSIC}/$FOLDER/$ORIGINAL_FOLDER"
         }
