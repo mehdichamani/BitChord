@@ -13,7 +13,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import com.music.bitchord.data.Http
 import com.music.bitchord.data.proxy.ProxyRouter
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
