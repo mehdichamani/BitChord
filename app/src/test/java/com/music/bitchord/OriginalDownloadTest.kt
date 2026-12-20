@@ -4,6 +4,8 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.download.DownloadJobCodec
 import com.music.bitchord.download.DownloadKind
 import com.music.bitchord.download.DownloadStore
+import com.music.bitchord.download.LyricsTag
+import com.music.bitchord.download.Mp3TagWriter
 import com.music.bitchord.download.PendingDownload
 import com.music.bitchord.download.SavedSongMetadata
 import com.music.bitchord.download.recoverableDownloads
@@ -61,23 +63,57 @@ class OriginalDownloadTest {
     }
 
     @Test
-    fun webmLandsInDownloadsAndEverythingElseInMusic() {
-        assertEquals(
-            "Download/${DownloadStore.FOLDER}/${DownloadStore.ORIGINAL_FOLDER}",
-            DownloadStore.originalRelativePath("webm"),
+    fun everyContainerLandsInTheSameDownloadsFolder() {
+        // Direct-path filing under All Files Access: one folder for every
+        // container, the raw file and its final MP3 and sidecars together.
+        val expected = "Download/${DownloadStore.FOLDER}/${DownloadStore.ORIGINAL_FOLDER}"
+        assertEquals(expected, DownloadStore.originalRelativePath("webm"))
+        assertEquals(expected, DownloadStore.originalRelativePath("flac"))
+        assertEquals(expected, DownloadStore.originalRelativePath("m4a"))
+        assertEquals(expected, DownloadStore.originalRelativePath("WEBM"))
+    }
+
+    @Test
+    fun mp3HeaderCarriesTheFullTagSetAndCover() {
+        val cover = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0x10, 0x20)
+        val id3 = Mp3TagWriter.build(
+            title = "lovely",
+            artist = "Billie Eilish, Khalid",
+            album = "Don't Smile at Me",
+            trackNumber = 3,
+            bilingualLyrics = "[00:20.78]Thought I found a way\n[00:20.78]فکر کردم",
+            coverBytes = cover,
+            coverMime = "image/jpeg",
         )
+        assertEquals("ID3", String(id3, 0, 3, Charsets.US_ASCII))
+        assertEquals(4, id3[3].toInt()) // ID3v2.4
+        val declaredSize = ((id3[6].toInt() and 0x7F) shl 21) or
+            ((id3[7].toInt() and 0x7F) shl 14) or
+            ((id3[8].toInt() and 0x7F) shl 7) or
+            (id3[9].toInt() and 0x7F)
+        assertEquals(id3.size - 10, declaredSize)
+        val text = String(id3, Charsets.UTF_8)
+        for (frame in listOf("TIT2", "TPE1", "TPE2", "TALB", "TRCK", "USLT", "APIC")) {
+            assertTrue("$frame missing", text.contains(frame))
+        }
+        assertTrue(text.contains("lovely"))
+        assertTrue(text.contains("فکر کردم"))
+        assertTrue(cover.contentEquals(id3.copyOfRange(id3.size - cover.size, id3.size)))
+    }
+
+    @Test
+    fun bilingualSheetInterleavesTranslationUnderItsOriginal() {
+        val plain = "[00:20.78]Thought I found a way\n[00:24.82]But you never go away"
+        val translated = "[00:20.78]فکر کردم راهی پیدا کردم\n[00:24.82]اما تو هرگز نمی‌روی"
         assertEquals(
-            "Music/${DownloadStore.FOLDER}/${DownloadStore.ORIGINAL_FOLDER}",
-            DownloadStore.originalRelativePath("flac"),
+            "[00:20.78]Thought I found a way\n" +
+                "[00:20.78]فکر کردم راهی پیدا کردم\n" +
+                "[00:24.82]But you never go away\n" +
+                "[00:24.82]اما تو هرگز نمی‌روی",
+            LyricsTag.mergeBilingual(plain, translated),
         )
-        assertEquals(
-            "Music/${DownloadStore.FOLDER}/${DownloadStore.ORIGINAL_FOLDER}",
-            DownloadStore.originalRelativePath("m4a"),
-        )
-        assertEquals(
-            DownloadStore.originalRelativePath("webm"),
-            DownloadStore.originalRelativePath("WEBM"),
-        )
+        assertEquals(plain, LyricsTag.mergeBilingual(plain, null))
+        assertEquals(plain, LyricsTag.mergeBilingual(plain, ""))
     }
 
     @Test
