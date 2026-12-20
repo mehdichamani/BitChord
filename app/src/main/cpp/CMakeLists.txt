@@ -139,6 +139,58 @@ target_link_options(bitchord_usb PRIVATE
 set_property(TARGET bitchord_usb APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/bitperfect/exports.map")
 
+# MP3 encoding for special downloads (see Mp3Exporter): most devices ship
+# MP3 decoders only, so LAME is built from its pinned release with the
+# minimal Android config in mp3/config.h — the exact source list and
+# config that host-compiles on Linux. LGPL; a static library of its own,
+# with only the JNI entry point exported from bitchord_mp3.
+FetchContent_Declare(lame
+    URL https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz
+        https://sourceforge.net/projects/lame/files/lame/3.100/lame-3.100.tar.gz/download
+    URL_HASH SHA256=ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e)
+FetchContent_MakeAvailable(lame)
+add_library(bitchord_lame STATIC
+    ${lame_SOURCE_DIR}/libmp3lame/VbrTag.c
+    ${lame_SOURCE_DIR}/libmp3lame/bitstream.c
+    ${lame_SOURCE_DIR}/libmp3lame/encoder.c
+    ${lame_SOURCE_DIR}/libmp3lame/fft.c
+    ${lame_SOURCE_DIR}/libmp3lame/gain_analysis.c
+    ${lame_SOURCE_DIR}/libmp3lame/id3tag.c
+    ${lame_SOURCE_DIR}/libmp3lame/lame.c
+    ${lame_SOURCE_DIR}/libmp3lame/mpglib_interface.c
+    ${lame_SOURCE_DIR}/libmp3lame/newmdct.c
+    ${lame_SOURCE_DIR}/libmp3lame/presets.c
+    ${lame_SOURCE_DIR}/libmp3lame/psymodel.c
+    ${lame_SOURCE_DIR}/libmp3lame/quantize.c
+    ${lame_SOURCE_DIR}/libmp3lame/quantize_pvt.c
+    ${lame_SOURCE_DIR}/libmp3lame/reservoir.c
+    ${lame_SOURCE_DIR}/libmp3lame/set_get.c
+    ${lame_SOURCE_DIR}/libmp3lame/tables.c
+    ${lame_SOURCE_DIR}/libmp3lame/takehiro.c
+    ${lame_SOURCE_DIR}/libmp3lame/util.c
+    ${lame_SOURCE_DIR}/libmp3lame/vbrquantize.c
+    ${lame_SOURCE_DIR}/libmp3lame/version.c
+    ${lame_SOURCE_DIR}/mpglib/common.c
+    ${lame_SOURCE_DIR}/mpglib/interface.c
+    ${lame_SOURCE_DIR}/mpglib/layer1.c
+    ${lame_SOURCE_DIR}/mpglib/layer2.c
+    ${lame_SOURCE_DIR}/mpglib/layer3.c
+    ${lame_SOURCE_DIR}/mpglib/tabinit.c)
+target_include_directories(bitchord_lame
+    PUBLIC ${lame_SOURCE_DIR}/include
+    PRIVATE ${lame_SOURCE_DIR}/libmp3lame ${lame_SOURCE_DIR}/mpglib
+        ${CMAKE_CURRENT_SOURCE_DIR}/mp3)
+target_compile_definitions(bitchord_lame PRIVATE HAVE_CONFIG_H=1)
+target_compile_options(bitchord_lame PRIVATE -O2 -w)
+set_target_properties(bitchord_lame PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_library(bitchord_mp3 SHARED jni/mp3_jni.cpp)
+target_compile_options(bitchord_mp3 PRIVATE -O2 -fvisibility=hidden)
+target_link_libraries(bitchord_mp3 PRIVATE bitchord_lame ${log-lib})
+target_link_options(bitchord_mp3 PRIVATE
+    "-Wl,-z,max-page-size=16384"
+    "-Wl,--gc-sections")
+
 # Host/emulator native tests are opt-in so ordinary app builds do not grow a
 # second test executable. The policy header has no libusb dependency.
 option(BCHORD_BUILD_NATIVE_TESTS "Build BitChord native regression tests" OFF)

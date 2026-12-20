@@ -1760,7 +1760,7 @@ object Downloads {
                         } catch (e: Exception) {
                             mp3Part.delete()
                             Log.w(TAG, "MP3 export failed for ${song.videoId}: ${e.message}", e)
-                            error("Saved the original file, but the MP3 export failed")
+                            error("Saved the original file, but the MP3 export failed: ${e.message}")
                         }
                     } else {
                         Log.w(TAG, "no readable raw file to export MP3 from for ${song.videoId}")
