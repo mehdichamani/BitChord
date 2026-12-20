@@ -54,6 +54,8 @@ object Mp4Tagger {
         coverIsPng: Boolean,
         /** The A2 form, kept beside [lyrics] rather than instead of it — see [freeformItem]. */
         wordLyrics: String? = null,
+        /** Track number on its album, when the row carried one. */
+        trackNumber: Int? = null,
     ): ByteArray {
         val items = mutableListOf<ByteArray>()
         // © is iTunes's own "copyright" prefix for the four text atoms
@@ -68,6 +70,14 @@ object Mp4Tagger {
         // that show synced lyrics for an M4A actually read.
         if (!lyrics.isNullOrBlank()) items += textItem("©lyr", lyrics)
         if (!wordLyrics.isNullOrBlank()) items += freeformItem(WORD_LYRICS_FIELD, wordLyrics)
+        if (trackNumber != null && trackNumber > 0) {
+            // iTunes' trkn payload: reserved, number, total, reserved — all
+            // sixteen-bit. No total is known here, so it stays zero.
+            val payload = ByteArray(8)
+            payload[2] = (trackNumber shr 8).toByte()
+            payload[3] = trackNumber.toByte()
+            items += box("trkn", dataAtom(0, payload))
+        }
         if (cover != null && cover.isNotEmpty()) items += coverItem(cover, coverIsPng)
         if (items.isEmpty()) return bytes
 

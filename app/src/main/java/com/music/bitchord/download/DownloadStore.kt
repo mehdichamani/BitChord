@@ -546,31 +546,27 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
 
     // ---- Special ("original") downloads -----------------------------------
     //
-    // A special download is filed in the public folders, under a
-    // `full_downloaded` subfolder, so another player can find it without
-    // this app. Which public folder depends on the container: the audio
-    // collection refuses `audio/webm` on affected Android versions
-    // (measured on a Galaxy S24 Ultra: "Unsupported MIME type audio/webm"),
-    // so the one container it will not take goes under Downloads, and
-    // everything it does take stays in Music.
-    // The lyrics sidecars always land beside the audio they belong to,
-    // whatever collection the audio itself needed.
+    // A special download is filed by direct path in one public folder —
+    // `Download/BitChord/full_downloaded` — under the All Files Access the
+    // listener grants for it (see MainActivity's special-download tap).
+    // Direct paths are what the earlier MediaStore filing could not give:
+    // the audio collection refuses `audio/webm` on affected Android
+    // versions (measured on a Galaxy S24 Ultra: "Unsupported MIME type
+    // audio/webm"), and the store appends `.txt` to a `.lrc` sidecar filed
+    // as text/plain. Both vanish when the app simply writes the files.
+    // The raw audio, its final MP3 and every lyrics sidecar share the
+    // folder and the stem, so another player finds them side by side.
 
-    /** The public folder a special download's audio belongs in, by container. */
+    /** Where every special download lands, whatever its container. */
     internal fun originalRelativePath(extension: String): String =
-        if (extension.equals("webm", ignoreCase = true)) {
-            "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER/$ORIGINAL_FOLDER"
-        } else {
-            "${Environment.DIRECTORY_MUSIC}/$FOLDER/$ORIGINAL_FOLDER"
-        }
+        "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER/$ORIGINAL_FOLDER"
 
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private fun originalCollection(extension: String): Uri =
-        if (extension.equals("webm", ignoreCase = true)) {
-            MediaStore.Downloads.EXTERNAL_CONTENT_URI
-        } else {
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        }
+    /** The folder special downloads are written to by direct path. */
+    @Suppress("DEPRECATION")
+    internal fun originalFolder(): File = File(
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+        "$FOLDER/$ORIGINAL_FOLDER",
+    )
 
     /**
      * The sidecar file name for [audioName]: the same stem with an `.lrc`
@@ -588,28 +584,7 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
 
     /** The uri of a special download already saved under [name], or null. */
     fun existingOriginal(context: Context, name: String, extension: String): Uri? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            mediaStoreEntryIn(context, name, originalCollection(extension))
-        } else {
-            legacyOriginalFile(name).takeIf { it.exists() }?.let(Uri::fromFile)
-        }
-
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private fun mediaStoreEntryIn(context: Context, name: String, collection: Uri): Uri? = runCatching {
-        context.contentResolver.query(
-            collection,
-            arrayOf(MediaStore.MediaColumns._ID),
-            "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND " +
-                "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
-            arrayOf(name, "%$FOLDER/$ORIGINAL_FOLDER%"),
-            null,
-        )?.use { cursor ->
-            if (!cursor.moveToFirst()) return@use null
-            collection.buildUpon()
-                .appendPath(cursor.getLong(0).toString())
-                .build()
-        }
-    }.onFailure { Log.w(TAG, "media store lookup failed for $name: ${it.message}") }.getOrNull()
+        File(originalFolder(), name).takeIf { it.exists() }?.let(Uri::fromFile)
 
     /** Reserve a destination name for a special download, as [reserveAndBegin] does for an ordinary one. */
     fun reserveOriginal(context: Context, baseName: String, mimeType: String, extension: String): Pending =
@@ -639,37 +614,13 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
             StatFs(Environment.getExternalStorageDirectory().path).availableBytes,
             MIN_FREE_BYTES,
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, originalRelativePath(extension))
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val uri = runCatching {
-                context.contentResolver.insert(originalCollection(extension), values)
-            }.getOrElse { cause ->
-                Log.w(TAG, "the media store refused $mimeType for $name: ${cause.message}")
-                error("Android won't store .$extension files in the downloads folder")
-            } ?: error("Could not create $name in the downloads folder")
-            return Pending(context, uri, name, part = null, target = null)
-        }
-        val target = legacyOriginalFile(name)
-        val folder = target.parentFile ?: error("No downloads folder on this device")
+        val folder = originalFolder()
         if (!folder.exists() && !folder.mkdirs()) error("Could not create ${folder.path}")
+        val target = File(folder, name)
         val part = File(folder, ".$name.part")
         part.delete()
         return Pending(context, Uri.fromFile(target), name, part = part, target = target)
     }
-
-    @Suppress("DEPRECATION")
-    private fun legacyOriginalFile(name: String) = File(
-        File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
-            "$FOLDER/$ORIGINAL_FOLDER",
-        ),
-        name,
-    )
 
     /**
      * Write one lyrics sidecar beside a special download's audio and return
@@ -683,58 +634,14 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
         sidecarName: String,
         mimeType: String,
         bytes: ByteArray,
-    ): Uri? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return writeSidecarToMediaStore(context, extension, sidecarName, mimeType, bytes)
-        }
-        return runCatching {
-            val target = legacyOriginalFile(sidecarName)
-            target.parentFile?.mkdirs()
-            target.writeBytes(bytes)
-            MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), null, null)
-            Uri.fromFile(target)
-        }.onFailure { Log.w(TAG, "could not write lyrics sidecar $sidecarName: ${it.message}") }.getOrNull()
-    }
-
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private fun writeSidecarToMediaStore(
-        context: Context,
-        extension: String,
-        sidecarName: String,
-        mimeType: String,
-        bytes: ByteArray,
-    ): Uri? {
-        // A sidecar is text, which the audio collection refuses — it goes
-        // through the files collection (or Downloads, for a WebM audio) at
-        // the audio's own folder, so it sits beside the song it belongs to.
-        val collection = if (extension.equals("webm", ignoreCase = true)) {
-            MediaStore.Downloads.EXTERNAL_CONTENT_URI
-        } else {
-            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        }
-        var created: Uri? = null
-        return runCatching {
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, sidecarName)
-                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, originalRelativePath(extension))
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val uri = context.contentResolver.insert(collection, values)
-                ?: error("Could not create $sidecarName")
-            created = uri
-            context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                ?: error("Could not open $sidecarName for writing")
-            context.contentResolver.update(
-                uri,
-                ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
-                null,
-                null,
-            )
-            uri
-        }.onFailure { cause ->
-            Log.w(TAG, "could not write lyrics sidecar $sidecarName: ${cause.message}")
-            created?.let { runCatching { context.contentResolver.delete(it, null, null) } }
-        }.getOrNull()
-    }
+    ): Uri? = runCatching {
+        // By direct path, so the name is exactly the sidecar's — filing it
+        // through MediaStore as text/plain appended ".txt" to every `.lrc`.
+        val folder = originalFolder()
+        folder.mkdirs()
+        val target = File(folder, sidecarName)
+        target.writeBytes(bytes)
+        MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), null, null)
+        Uri.fromFile(target)
+    }.onFailure { Log.w(TAG, "could not write lyrics sidecar $sidecarName: ${it.message}") }.getOrNull()
 }

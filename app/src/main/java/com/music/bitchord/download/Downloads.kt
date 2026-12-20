@@ -1,5 +1,8 @@
 package com.music.bitchord.download
 
+import android.media.MediaScannerConnection
+import android.os.Build
+import android.os.Environment
 import android.os.SystemClock
 import android.content.Context
 import android.content.Intent
@@ -363,6 +366,22 @@ object Downloads {
         val diskRecord = if (kind == DownloadKind.ORIGINAL) _savedOriginal.value else _saved.value
         if (alreadyDownloaded(diskRecord, id) { DownloadStore.exists(app, it.toUri()) }) return
         if (kind == DownloadKind.ORIGINAL) {
+            // The special download writes by direct path (see
+            // DownloadStore.originalFolder), which needs the All Files
+            // Access the listener grants for it. Mandatory: without it the
+            // folder structure it promises cannot be written at all. The
+            // menu's tap asks for the grant first; this is the backstop for
+            // a grant revoked between the tap and the queue.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                !Environment.isExternalStorageManager()
+            ) {
+                val inFlight = _activeOriginal.value[id]
+                if (inFlight !is DownloadState.Queued && inFlight !is DownloadState.Running) {
+                    sessionQueued(song, from, kind)
+                    fail(id, "Special downloads need access to all files", kind)
+                }
+                return
+            }
             // The special download is an explicit tap for a file the
             // listener keeps, so the Wi-Fi-only rule does not decide it.
             // Offline Mode still does: it is the user switching the network
@@ -1686,12 +1705,15 @@ object Downloads {
                     var lyricsSidecar: Uri? = null
                     var translationSidecar: Uri? = null
                     words?.let { found ->
+                        // The unlabelled sidecar is the bilingual sheet: it
+                        // is the one other players load for the final MP3,
+                        // and it carries the original lines for the raw file.
                         lyricsSidecar = DownloadStore.writeOriginalSidecar(
                             context,
                             route.extension,
                             DownloadStore.sidecarNameFor(destination.name, null),
                             "text/plain",
-                            found.plain.toByteArray(Charsets.UTF_8),
+                            found.bilingualLrc().toByteArray(Charsets.UTF_8),
                         )
                         found.translationLrc?.let { translated ->
                             translationSidecar = DownloadStore.writeOriginalSidecar(
@@ -1707,6 +1729,42 @@ object Downloads {
                         song, track, savedUri, route.downloadFormat, artworkUri,
                         lyricsSidecar, translationSidecar,
                     )
+                    // The final MP3 beside the raw original, fully tagged
+                    // with the cover this transfer already fetched. The raw
+                    // file is committed and recorded by now, so an export
+                    // failure fails the row visibly without losing it.
+                    val rawFile = savedUri.takeIf { it.scheme == "file" }?.path?.let(::File)
+                    if (rawFile != null && rawFile.exists()) {
+                        val stem = destination.name.substringBeforeLast('.', destination.name)
+                        val mp3Part = File(rawFile.parentFile, ".$stem.mp3.part")
+                        val mp3File = File(rawFile.parentFile, "$stem.mp3")
+                        try {
+                            val id3 = Mp3TagWriter.build(
+                                title = track.title,
+                                artist = track.artist,
+                                album = track.albumName ?: song.albumName,
+                                trackNumber = track.trackNumber ?: song.trackNumber,
+                                bilingualLyrics = words?.bilingualLrc(),
+                                coverBytes = cover?.bytes,
+                                coverMime = cover?.mime,
+                            )
+                            Mp3Exporter.export(rawFile, mp3Part, id3, context.cacheDir)
+                            if (!mp3Part.renameTo(mp3File)) error("Could not finish the MP3 export")
+                            MediaScannerConnection.scanFile(
+                                context, arrayOf(mp3File.absolutePath), null, null,
+                            )
+                            Log.d(TAG, "exported $stem.mp3 beside ${destination.name}")
+                        } catch (e: CancellationException) {
+                            mp3Part.delete()
+                            throw e
+                        } catch (e: Exception) {
+                            mp3Part.delete()
+                            Log.w(TAG, "MP3 export failed for ${song.videoId}: ${e.message}", e)
+                            error("Saved the original file, but the MP3 export failed")
+                        }
+                    } else {
+                        Log.w(TAG, "no readable raw file to export MP3 from for ${song.videoId}")
+                    }
                 } else {
                     remember(song, track, savedUri, route.downloadFormat, artworkUri)
                 }

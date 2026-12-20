@@ -43,6 +43,7 @@
     <string name="offline_library">Offline Library</string>
     <string name="offline_mode">Offline mode</string>
     <string name="offline_mode_enabled">Offline mode is enabled</string>
+    <string name="all_files_access_required">Special downloads need access to all files</string>
     <string name="offline_mode_subtitle">Use downloaded and on-device music without online requests</string>
     <string name="on_device">On Device</string>
     <string name="playlists">Playlists</string>
@@ -496,6 +497,10 @@
     <string name="buttons">Buttons</string>
     <string name="clear_name">Clear name</string>
     <string name="translation_language">Translation language</string>
+    <string name="gemini_api_key">Gemini API key</string>
+    <string name="gemini_api_key_hint">Used first for lyric translation, with Google as fallback. Leave empty to use Google only. Stored only on this device.</string>
+    <string name="gemini_api_key_set">Key saved</string>
+    <string name="gemini_api_key_unset">Not set — Google translation only</string>
     <string name="translation_language_description">The language the translate button turns lyrics into.</string>
     <string name="translation_language_app_default">App language</string>
     <string name="translation_language_subtitle">Follows the app language</string>

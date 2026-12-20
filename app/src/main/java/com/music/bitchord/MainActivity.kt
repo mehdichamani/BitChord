@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.Settings
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
@@ -2543,13 +2545,38 @@ private fun BitChordApp(
     val downloadOriginalSong: (Song) -> Unit = { song ->
         if (AppSettings.offlineMode.value) {
             Toast.makeText(context, R.string.offline_mode_enabled, Toast.LENGTH_LONG).show()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            !Environment.isExternalStorageManager()
+        ) {
+            // Mandatory for this kind only: it writes by direct path into
+            // Download/BitChord/full_downloaded (raw file, final MP3 and
+            // sidecars), which scoped storage refuses any other way. The
+            // system screen is the grant's only door.
+            Toast.makeText(context, R.string.all_files_access_required, Toast.LENGTH_LONG).show()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            )
+            runCatching { context.startActivity(intent) }.onFailure {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            }
         } else {
-            val withDuration = if (song.durationMillis() <= 0L &&
+            var withDuration = if (song.durationMillis() <= 0L &&
                 player.song?.videoId == song.videoId && player.durationMs > 0L
             ) {
                 song.copy(durationText = formatDurationText(player.durationMs))
             } else {
                 song
+            }
+            // A row reached without artwork saves a coverless file forever;
+            // the playing track's own cover is the backstop already used
+            // for its duration above. The final MP3's art comes from here.
+            if (withDuration.thumbnailUrl.isNullOrBlank()) {
+                player.song?.takeIf { it.videoId == song.videoId }
+                    ?.thumbnailUrl?.takeIf { it.isNotBlank() }
+                    ?.let { withDuration = withDuration.copy(thumbnailUrl = it) }
             }
             // A special download always lands in a public folder, so below
             // API 29 the storage permission is needed whatever the export

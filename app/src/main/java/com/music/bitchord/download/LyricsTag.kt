@@ -74,7 +74,10 @@ internal object LyricsTag {
         val translationLrc: String? = null,
         /** Language tag [translationLrc] is in, for the sidecar's file name. */
         val translationLanguage: String? = null,
-    )
+    ) {
+        /** Original and translation interleaved at each timestamp, for the final MP3's lyrics. */
+        fun bilingualLrc(): String = mergeBilingual(plain, translationLrc)
+    }
 
     /**
      * @param force ask even when "save lyrics with downloads" is off. Only the
@@ -164,7 +167,9 @@ internal object LyricsTag {
                 AppSettings.translationLanguage.value,
                 appLanguageTag(context),
             )
-            val translation = withTimeoutOrNull(TRANSLATION_LOOKUP_MS) {
+            val translation = withTimeoutOrNull(
+                if (force) SPECIAL_TRANSLATION_LOOKUP_MS else TRANSLATION_LOOKUP_MS,
+            ) {
                 LyricsTranslation.translate(track.videoId, found.lines, target)
             }
             if (translation == null || translation == LyricsTranslation.Result.Unavailable) {
@@ -233,6 +238,39 @@ internal object LyricsTag {
      */
     private const val LOOKUP_MS = 30_000L
 
+    /** Interleave a translation under its original at each timestamp. */
+    internal fun mergeBilingual(plain: String, translated: String?): String {
+        if (translated.isNullOrBlank()) return plain
+        val pattern = Regex("""^\[([0-9]+:[0-9]+(?:\.[0-9]+)?)\](.*)$""")
+        val byTimestamp = LinkedHashMap<String, String>()
+        translated.lineSequence().forEach { line ->
+            val match = pattern.matchEntire(line.trim()) ?: return@forEach
+            byTimestamp[match.groupValues[1]] = match.groupValues[2]
+        }
+        if (byTimestamp.isEmpty()) return plain
+        val out = mutableListOf<String>()
+        plain.lineSequence().forEach { line ->
+            val match = pattern.matchEntire(line.trim())
+            out += line
+            if (match != null) {
+                val stamp = match.groupValues[1]
+                val originalText = match.groupValues[2]
+                val translatedText = byTimestamp[stamp]
+                if (!translatedText.isNullOrBlank() && translatedText != originalText) {
+                    out += "[$stamp]$translatedText"
+                }
+            }
+        }
+        return out.joinToString("\n")
+    }
+
     /** A translation is small; keep a download from waiting on it indefinitely. */
     private const val TRANSLATION_LOOKUP_MS = 8_000L
+
+    /**
+     * A special download's final MP3 carries its lyrics, so its translation
+     * may take longer than an ordinary download's best-effort one — an AI
+     * translation round trip is slower than the dictionary endpoint's.
+     */
+    private const val SPECIAL_TRANSLATION_LOOKUP_MS = 25_000L
 }
