@@ -42,6 +42,7 @@
     <string name="audio_files_on_device">Audio files on device</string>
     <string name="offline_library">Offline Library</string>
     <string name="offline_mode">Offline mode</string>
+    <string name="offline_mode_enabled">Offline mode is enabled</string>
     <string name="offline_mode_subtitle">Use downloaded and on-device music without online requests</string>
     <string name="on_device">On Device</string>
     <string name="playlists">Playlists</string>
@@ -553,8 +554,10 @@
     <string name="dislike">Dislike</string>
     <string name="done">Done</string>
     <string name="download">Download</string>
+    <string name="download_original">Download original</string>
     <string name="download_quality_dialog_subtitle">For files kept on this device</string>
     <string name="downloaded">Downloaded</string>
+    <string name="original_saved">Original saved</string>
     <string name="drag_to_reorder">Drag to reorder</string>
     <string name="enabled">Enabled</string>
     <string name="enter_token_instead">Enter a token instead</string>

@@ -18,6 +18,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -80,6 +81,7 @@ class DownloadService : Service() {
             // asking for everything in flight to stop.
             supervisor.onStartCommand(startId, drain = false)
             Downloads.active.value.keys.toList().forEach(Downloads::cancel)
+            Downloads.activeOriginal.value.keys.toList().forEach(Downloads::cancelOriginal)
             supervisor.cancelAll()
             return START_NOT_STICKY
         }
@@ -129,7 +131,9 @@ class DownloadService : Service() {
     private suspend fun work() {
         var idleFor = 0L
         while (true) {
-            val song = Downloads.takeNext()
+            val next = Downloads.takeNextJob()
+            val song = next?.first
+            val kind = next?.second ?: DownloadKind.NORMAL
             if (song == null) {
                 // Nothing to take, but something may still be arriving — or
                 // another worker may fail a track back into view. Only a queue
@@ -145,19 +149,23 @@ class DownloadService : Service() {
 
             // Its own job, so one track can be cancelled out from under the
             // loop without taking the rest of the queue with it.
-            val job = scope.launch { Downloads.run(this@DownloadService, song) }
-            Downloads.onRunning(song.videoId, job)
+            val jobId = kind.jobId(song.videoId)
+            val job = scope.launch { Downloads.run(this@DownloadService, song, kind) }
+            Downloads.onRunning(jobId, job)
             job.join()
-            Downloads.onIdle(song.videoId)
+            Downloads.onIdle(jobId)
         }
     }
 
     /** Repost as the running track advances, slowly enough not to thrash the shade. */
     private suspend fun reflectProgress() {
-        Downloads.active.collect {
-            postNotification()
-            delay(PROGRESS_REFRESH_MS)
-        }
+        // Both kinds: a drain of only special downloads still advances here.
+        Downloads.active
+            .combine(Downloads.activeOriginal) { _, _ -> }
+            .collect {
+                postNotification()
+                delay(PROGRESS_REFRESH_MS)
+            }
     }
 
     override fun onDestroy() {
@@ -194,8 +202,11 @@ class DownloadService : Service() {
 
     private fun buildNotification(): Notification {
         val active = Downloads.active.value
-        val runningStates = active.values.filterIsInstance<DownloadState.Running>()
-        val waiting = active.count { it.value is DownloadState.Queued }
+        val activeOriginal = Downloads.activeOriginal.value
+        val runningStates =
+            (active.values + activeOriginal.values).filterIsInstance<DownloadState.Running>()
+        val waiting = active.count { it.value is DownloadState.Queued } +
+            activeOriginal.count { it.value is DownloadState.Queued }
 
         // Several tracks are in flight, so the bar is the average across them
         // rather than any one track's — a bar that jumped backwards every time

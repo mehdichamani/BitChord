@@ -112,6 +112,14 @@ fun SongActionsMenu(
     onStartRadio: () -> Unit,
     onDownload: () -> Unit,
     /**
+     * Starts a special download: this track in the rendition it is played
+     * in, byte-for-byte, in the public downloads folder with its lyrics and
+     * translation beside it. Null hides the row. Like [onDownload] it is
+     * only the start — progress, cancelling and deleting what it produced
+     * are answered by the row below, from the special downloads' own record.
+     */
+    onDownloadOriginal: (() -> Unit)? = null,
+    /**
      * Copies this track to the WebDAV server. Null hides the row — the caller
      * passes one only for a readable device file while a server is
      * configured. Uploading while another upload of the same track runs just
@@ -357,6 +365,7 @@ fun SongActionsMenu(
             )
         }
         DownloadRow(song, palette, isOffline, onDownload)
+        onDownloadOriginal?.let { OriginalDownloadRow(song, palette, isOffline, it) }
         onRemoveFromCache?.let {
             ActionRow(
                 icon = SfIcons.Trash,
@@ -565,6 +574,79 @@ private fun DownloadRow(song: Song, palette: ArtworkPalette, isOffline: Boolean,
                 label = stringResource(R.string.download),
                 accent = palette.accent,
                 onClick = onDownload,
+            )
+        }
+    }
+}
+
+/**
+ * What a special download of this track has got to, in its own record —
+ * [DownloadRow]'s counterpart for the public `full_downloaded` files. The
+ * two rows are independent: an ordinary download neither answers for nor
+ * hides a special one, and each deletes only its own file.
+ */
+@Composable
+private fun OriginalDownloadRow(
+    song: Song,
+    palette: ArtworkPalette,
+    isOffline: Boolean,
+    onDownloadOriginal: () -> Unit,
+) {
+    if (isOffline) return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val active by Downloads.activeOriginal.collectAsStateWithLifecycle()
+    val saved by Downloads.savedOriginal.collectAsStateWithLifecycle()
+
+    val recorded = saved[song.videoId]
+    val file by produceState(recorded?.let(Uri::parse), song.videoId, recorded) {
+        value = Downloads.savedOriginalUri(context, song.videoId)
+    }
+
+    DisposableEffect(song.videoId) {
+        onDispose { Downloads.dismissOriginalFailure(song.videoId) }
+    }
+
+    when (val state = active[song.videoId]) {
+        is DownloadState.Queued -> ActionRow(
+            icon = SfIcons.Download,
+            label = stringResource(R.string.queued),
+            value = stringResource(R.string.cancel),
+            accent = palette.accent,
+        ) { Downloads.cancelOriginal(song.videoId) }
+
+        is DownloadState.Running -> ActionRow(
+            icon = SfIcons.Download,
+            label = stringResource(R.string.download_notification_title),
+            value = if (state.fraction > 0f) "${(state.fraction * 100).toInt()}%" else null,
+            tint = palette.accent,
+            accent = palette.accent,
+        ) { Downloads.cancelOriginal(song.videoId) }
+
+        is DownloadState.Failed -> ActionRow(
+            icon = SfIcons.ErrorOutline,
+            label = state.reason,
+            value = stringResource(R.string.retry),
+            tint = MaterialTheme.colorScheme.error,
+            accent = MaterialTheme.colorScheme.error,
+            onClick = onDownloadOriginal,
+        )
+
+        null -> if (file != null) {
+            ActionRow(
+                icon = SfIcons.Downloaded,
+                label = stringResource(R.string.original_saved),
+                description = Downloads.originalFormat(song.videoId),
+                value = stringResource(R.string.delete),
+                tint = palette.accent,
+                accent = palette.accent,
+            ) { scope.launch { Downloads.deleteOriginal(context, song.videoId) } }
+        } else {
+            ActionRow(
+                icon = SfIcons.Download,
+                label = stringResource(R.string.download_original),
+                accent = palette.accent,
+                onClick = onDownloadOriginal,
             )
         }
     }

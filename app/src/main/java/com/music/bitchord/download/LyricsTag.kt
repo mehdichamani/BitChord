@@ -63,10 +63,28 @@ internal object LyricsTag {
      * [toEnhancedLrc][com.music.bitchord.data.lyrics.toEnhancedLrc] for why
      * they are two fields rather than one.
      */
-    internal class Embeddable(val plain: String, val enhanced: String?)
+    internal class Embeddable(
+        val plain: String,
+        val enhanced: String?,
+        /**
+         * The same lines translated, as LRC — what a special download writes
+         * beside the audio as a sidecar. Null when there is no translation to
+         * write: same language already, or none could be fetched in time.
+         */
+        val translationLrc: String? = null,
+        /** Language tag [translationLrc] is in, for the sidecar's file name. */
+        val translationLanguage: String? = null,
+    )
 
-    suspend fun forTrack(context: Context, track: Song): Embeddable? {
-        if (!AppSettings.downloadLyrics.value) return null
+    /**
+     * @param force ask even when "save lyrics with downloads" is off. Only the
+     * special download passes this: its button promises the words, and a tap
+     * on it is the listener saying so. The lyric sources the user unticked
+     * are still not asked — that choice is about which services may be
+     * contacted at all, not about this download.
+     */
+    suspend fun forTrack(context: Context, track: Song, force: Boolean = false): Embeddable? {
+        if (!force && !AppSettings.downloadLyrics.value) return null
         val sources = if (AppSettings.syncedLyrics.value) {
             AppSettings.lyricsSources.value
         } else {
@@ -139,19 +157,26 @@ internal object LyricsTag {
             enhancedLrc = enhanced,
             lines = found.lines,
         )
+        var translationLrc: String? = null
+        var translationLanguage: String? = null
         try {
+            val target = LocaleTags.translationTarget(
+                AppSettings.translationLanguage.value,
+                appLanguageTag(context),
+            )
             val translation = withTimeoutOrNull(TRANSLATION_LOOKUP_MS) {
-                LyricsTranslation.translate(
-                    track.videoId,
-                    found.lines,
-                    LocaleTags.translationTarget(
-                        AppSettings.translationLanguage.value,
-                        appLanguageTag(context),
-                    ),
-                )
+                LyricsTranslation.translate(track.videoId, found.lines, target)
             }
             if (translation == null || translation == LyricsTranslation.Result.Unavailable) {
                 Log.d(TAG, "translation for ${track.videoId} was not saved for offline use")
+            } else if (translation is LyricsTranslation.Result.Translated) {
+                // Kept here as well as in the store beside the lyrics: the
+                // special download writes it out as a sidecar file the
+                // listener's other players can read, which the app's own
+                // store cannot do.
+                translationLrc = translation.lines.toLrc()
+                    .takeIf { it.isNotBlank() && it.length <= MAX_LRC_CHARS }
+                translationLanguage = target.takeIf { translationLrc != null }
             }
         } catch (e: CancellationException) {
             throw e
@@ -163,7 +188,7 @@ internal object LyricsTag {
             "saving ${found.source.label} lyrics for ${track.videoId}" +
                 if (enhanced != null) " (word-synced)" else "",
         )
-        return Embeddable(plain = lrc, enhanced = enhanced)
+        return Embeddable(plain = lrc, enhanced = enhanced, translationLrc, translationLanguage)
     }
 
     private fun appLanguageTag(context: Context): String =
