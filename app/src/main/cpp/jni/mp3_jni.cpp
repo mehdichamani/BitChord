@@ -52,7 +52,7 @@ extern "C" JNIEXPORT jint JNICALL Java_com_music_bitchord_download_Mp3Exporter_n
           size_t read = fread(samples.data(), sizeof(short), samples.size(), in);
           int frames = channels > 0 ? static_cast<int>(read / static_cast<size_t>(channels)) : 0;
           if (frames == 0) break;
-          int written = lame_encode_buffer_interleaved_short(
+          int written = lame_encode_buffer_interleaved(
               lame, samples.data(), frames, buffer.data(),
               static_cast<int>(buffer.size()));
           if (written < 0) {
