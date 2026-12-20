@@ -91,6 +91,12 @@ object Downloads {
     private const val KEY_SAVED_METADATA = "downloaded_tracks_metadata"
     private const val KEY_SAVED_COLLECTIONS = "downloaded_collections"
     private const val KEY_PENDING_JOBS = "pending_download_jobs_v1"
+
+    // The special ("original") downloads' own record, beside the ordinary
+    // one: one track can hold both, in different folders and formats, so
+    // neither record can answer for the other.
+    private const val KEY_ORIGINAL_SAVED = "original_downloaded_tracks"
+    private const val KEY_ORIGINAL_SAVED_METADATA = "original_downloaded_tracks_metadata"
     private const val RECOVERY_WORK = "download-recovery"
     private const val RECOVERY_PERIODIC_WORK = "download-recovery-periodic"
 
@@ -102,6 +108,10 @@ object Downloads {
 
     private val _active = MutableStateFlow<Map<String, DownloadState>>(emptyMap())
     val active: StateFlow<Map<String, DownloadState>> = _active.asStateFlow()
+
+    /** Special downloads in flight, by video id — see [active] for the ordinary ones. */
+    private val _activeOriginal = MutableStateFlow<Map<String, DownloadState>>(emptyMap())
+    val activeOriginal: StateFlow<Map<String, DownloadState>> = _activeOriginal.asStateFlow()
 
     /**
      * Ids asked for as part of a release's own download tap, by the browseId
@@ -134,6 +144,19 @@ object Downloads {
     val saved: StateFlow<Map<String, String>> = _saved.asStateFlow()
 
     private val _savedMetadata = MutableStateFlow<Map<String, SavedSongMetadata>>(emptyMap())
+
+    /**
+     * Special downloads on disk, by video id — the counterpart of [saved] for
+     * the public `full_downloaded` files, sidecars included in the metadata.
+     */
+    private val _savedOriginal = MutableStateFlow<Map<String, String>>(emptyMap())
+    val savedOriginal: StateFlow<Map<String, String>> = _savedOriginal.asStateFlow()
+
+    private val _savedOriginalMetadata = MutableStateFlow<Map<String, SavedSongMetadata>>(emptyMap())
+
+    /** The format badge of a track's special download, as shown beside it in the menu. */
+    fun originalFormat(videoId: String): String? =
+        _savedOriginalMetadata.value[videoId]?.downloadFormat
 
     private val _collections = MutableStateFlow<Map<String, SavedCollection>>(emptyMap())
 
@@ -194,6 +217,12 @@ object Downloads {
         _collections.value = runCatching {
             json.decodeFromString(collectionSerializer, prefs.getString(KEY_SAVED_COLLECTIONS, null) ?: "{}")
         }.getOrDefault(emptyMap())
+        _savedOriginal.value = runCatching {
+            json.decodeFromString(serializer, prefs.getString(KEY_ORIGINAL_SAVED, null) ?: "{}")
+        }.getOrDefault(emptyMap())
+        _savedOriginalMetadata.value = runCatching {
+            json.decodeFromString(metadataSerializer, prefs.getString(KEY_ORIGINAL_SAVED_METADATA, null) ?: "{}")
+        }.getOrDefault(emptyMap())
 
         val restored = DownloadJobCodec.decode(prefs.getString(KEY_PENDING_JOBS, null))
         if (restored.isNotEmpty()) {
@@ -201,12 +230,20 @@ object Downloads {
                 pendingJobs.clear()
                 pending.clear()
                 restored.forEach { job ->
-                    pendingJobs[job.videoId] = job
-                    pending[job.videoId] = job.toSong()
+                    val jobId = job.kind.jobId(job.videoId)
+                    pendingJobs[jobId] = job
+                    pending[jobId] = job.toSong()
                 }
             }
-            _active.update { active -> active + restored.associate { it.videoId to DownloadState.Queued } }
-            restored.forEach { DownloadSession.queued(it.toSong(), it.from) }
+            _active.update { active ->
+                active + restored.filter { it.kind == DownloadKind.NORMAL }
+                    .associate { it.videoId to DownloadState.Queued }
+            }
+            _activeOriginal.update { active ->
+                active + restored.filter { it.kind == DownloadKind.ORIGINAL }
+                    .associate { it.videoId to DownloadState.Queued }
+            }
+            restored.forEach { sessionQueued(it.toSong(), it.from, it.kind) }
             scheduleRecovery(context.applicationContext)
             Log.d(TAG, "restored ${restored.size} pending download job(s)")
         }
@@ -302,44 +339,66 @@ object Downloads {
      *   one of many. Carried no further than [DownloadSession], which is the
      *   only thing that has to say *why* forty tracks are in the queue.
      */
-    fun enqueue(context: Context, song: Song, from: String? = null) {
+    fun enqueue(
+        context: Context,
+        song: Song,
+        from: String? = null,
+        kind: DownloadKind = DownloadKind.NORMAL,
+    ) {
         // Returns before anything is decided, so a tap can never wait on the
         // disk. Everything that decides is below, on [enqueueScope]; the queue
         // itself is still mutated under [lock], so two fast taps for one track
         // still resolve to one download.
         val app = context.applicationContext
-        enqueueScope.launch { enqueueNow(app, song, from) }
+        enqueueScope.launch { enqueueNow(app, song, from, kind) }
     }
 
-    private fun enqueueNow(app: Context, song: Song, from: String?) {
+    private fun enqueueNow(app: Context, song: Song, from: String?, kind: DownloadKind) {
         val id = song.videoId
-        // A track already on disk is never re-queued: re-tapping Download is a
-        // no-op, not a second file with a second format or a second row.
-        if (alreadyDownloaded(_saved.value, id) { DownloadStore.exists(app, it.toUri()) }) return
-        // A copy straight out of the song cache spends no data, so the Wi-Fi
-        // rule has nothing to say about it.
-        if (!AppSettings.downloadsAllowedNow && !servableFromCache(id)) {
+        val jobId = kind.jobId(id)
+        // A track already on disk is never re-queued in the same kind:
+        // re-tapping Download is a no-op, not a second file with a second
+        // format or a second row. The other kind is a different file in a
+        // different folder and is not answered for by this record.
+        val diskRecord = if (kind == DownloadKind.ORIGINAL) _savedOriginal.value else _saved.value
+        if (alreadyDownloaded(diskRecord, id) { DownloadStore.exists(app, it.toUri()) }) return
+        if (kind == DownloadKind.ORIGINAL) {
+            // The special download is an explicit tap for a file the
+            // listener keeps, so the Wi-Fi-only rule does not decide it.
+            // Offline Mode still does: it is the user switching the network
+            // off, and asking anyway would only fail less clearly.
+            if (AppSettings.offlineMode.value) {
+                val inFlight = _activeOriginal.value[id]
+                if (inFlight !is DownloadState.Queued && inFlight !is DownloadState.Running) {
+                    sessionQueued(song, from, kind)
+                    fail(id, "Offline mode is enabled", kind)
+                }
+                return
+            }
+        } else if (!AppSettings.downloadsAllowedNow && !servableFromCache(id)) {
+            // A copy straight out of the song cache spends no data, so the Wi-Fi
+            // rule has nothing to say about it.
             // Distinct from the duplicate-tap no-op below: nothing is in flight
             // here to leave alone, and a refusal nobody is told about reads as a
             // dead button. A download already queued or running started on a
             // connection that allowed it and is none of this check's business.
             val inFlight = _active.value[id]
             if (inFlight !is DownloadState.Queued && inFlight !is DownloadState.Running) {
-                DownloadSession.queued(song, from)
-                fail(id, WIFI_ONLY_REFUSAL)
+                sessionQueued(song, from, kind)
+                fail(id, WIFI_ONLY_REFUSAL, kind)
             }
             return
         }
         synchronized(lock) {
-            if (id in pending || id in running) return
-            pending[id] = song
+            if (jobId in pending || jobId in running) return
+            pending[jobId] = song
             // Persist before scheduling. A process death between these two
             // operations leaves recoverable work, never an invisible queued row.
-            pendingJobs[id] = PendingDownload.from(song, from)
+            pendingJobs[jobId] = PendingDownload.from(song, from, kind = kind)
             persistPendingLocked()
         }
-        _active.update { it + (id to DownloadState.Queued) }
-        DownloadSession.queued(song, from)
+        setActive(id, kind, DownloadState.Queued)
+        sessionQueued(song, from, kind)
         // Marked before the recovery work is enqueued, so the worker it starts
         // sees this process already starting the service (see
         // [serviceDrainingHere]) instead of racing onCreate with a second,
@@ -356,11 +415,11 @@ object Downloads {
             // looking accepted forever.
             Log.w(TAG, "could not start the download service: ${it.message}")
             synchronized(lock) {
-                pending.remove(id)
-                pendingJobs.remove(id)
+                pending.remove(jobId)
+                pendingJobs.remove(jobId)
                 persistPendingLocked()
             }
-            fail(id, "Downloads can't start right now")
+            fail(id, "Downloads can't start right now", kind)
         }
     }
 
@@ -399,18 +458,24 @@ object Downloads {
      * window finds no job to stop, but [onRunning] then finds the id it was
      * told to run is no longer wanted, and stops it on arrival.
      */
-    fun cancel(videoId: String) {
+    fun cancel(videoId: String) = cancelJob(videoId, DownloadKind.NORMAL)
+
+    /** [cancel] for a special download of [videoId] — a separate job, a separate tap. */
+    fun cancelOriginal(videoId: String) = cancelJob(videoId, DownloadKind.ORIGINAL)
+
+    private fun cancelJob(videoId: String, kind: DownloadKind) {
+        val jobId = kind.jobId(videoId)
         val job = synchronized(lock) {
-            pending.remove(videoId)
-            if (videoId !in running) return@synchronized null
-            running.remove(videoId)
+            pending.remove(jobId)
+            if (jobId !in running) return@synchronized null
+            running.remove(jobId)
         }
         job?.cancel()
-        clear(videoId)
+        clear(videoId, kind)
         // A download the user called off is not something they need reminding to
         // check on, so it leaves the manager rather than sitting in it as a
         // permanent "cancelled" row.
-        DownloadSession.forget(videoId)
+        DownloadSession.forget(jobId)
     }
 
     /**
@@ -558,6 +623,45 @@ object Downloads {
         val deleted = DownloadStore.delete(context, uri)
         forget(videoId)
         deleted
+    }
+
+    /**
+     * As [savedUri], for a special download: the file in the public
+     * `full_downloaded` folder, verified against the disk the same way.
+     */
+    suspend fun savedOriginalUri(context: Context, videoId: String): Uri? = withContext(Dispatchers.IO) {
+        val recorded = _savedOriginal.value[videoId] ?: return@withContext null
+        val uri = recorded.toUri()
+        if (DownloadStore.exists(context, uri)) return@withContext uri
+        Log.d(TAG, "$videoId was downloaded as original but the file is gone; forgetting it")
+        forgetOriginal(videoId)
+        null
+    }
+
+    /**
+     * Delete a special download — the audio and both lyrics sidecars — and
+     * forget it. The ordinary download of the same track, and the saved
+     * lyrics while it exists, are left alone.
+     */
+    suspend fun deleteOriginal(context: Context, videoId: String): Boolean = withContext(Dispatchers.IO) {
+        val meta = _savedOriginalMetadata.value[videoId]
+        var deleted = false
+        meta?.translationSidecarUri?.let { uri ->
+            if (DownloadStore.delete(context, uri.toUri())) deleted = true
+        }
+        meta?.sidecarUri?.let { uri ->
+            if (DownloadStore.delete(context, uri.toUri())) deleted = true
+        }
+        _savedOriginal.value[videoId]?.toUri()?.let { uri ->
+            if (DownloadStore.delete(context, uri)) deleted = true
+        }
+        forgetOriginal(videoId)
+        if (videoId !in _saved.value) DownloadedLyrics.delete(videoId)
+        deleted
+    }
+
+    private fun forgetOriginal(videoId: String) {
+        recordOriginal(saved = { it - videoId }, meta = { it - videoId })
     }
 
     private fun forget(videoId: String) {
@@ -876,6 +980,67 @@ object Downloads {
     }
 
     /**
+     * Record one special download under every id it could be asked about,
+     * with the sidecars that landed beside it — the counterpart of
+     * [remember] for the public folder, where the ordinary record and its
+     * adoption rules do not apply.
+     */
+    private fun rememberOriginal(
+        asked: Song,
+        fetched: Song,
+        uri: Uri,
+        downloadFormat: String? = null,
+        artworkUri: String? = null,
+        sidecarUri: Uri? = null,
+        translationSidecarUri: Uri? = null,
+    ) {
+        val ids = setOf(asked.videoId, fetched.videoId)
+        val fileModifiedMillis = uri.takeIf { it.scheme == "file" }
+            ?.path
+            ?.let(::File)
+            ?.lastModified()
+            ?.takeIf { it > 0 }
+        val existingAdded = ids.firstNotNullOfOrNull { _savedOriginalMetadata.value[it]?.dateAddedSeconds }
+        val dateAddedSeconds = resolvedDownloadDates(existingAdded, fileModifiedMillis).first
+            ?: System.currentTimeMillis() / 1_000
+        val album = fetched.albumName?.takeIf { it.isNotBlank() }
+            ?: asked.albumName?.takeIf { it.isNotBlank() }
+        fun metaOf(song: Song) = SavedSongMetadata(
+            videoId = song.videoId,
+            title = song.title,
+            artist = song.artist,
+            thumbnailUrl = artworkUri ?: song.thumbnailUrl,
+            durationText = song.durationText,
+            albumName = album,
+            uri = uri.toString(),
+            downloadFormat = downloadFormat,
+            dateAddedSeconds = dateAddedSeconds,
+            sidecarUri = sidecarUri?.toString(),
+            translationSidecarUri = translationSidecarUri?.toString(),
+        )
+        recordOriginal(
+            saved = { it + ids.associateWith { uri.toString() } },
+            meta = { it + mapOf(asked.videoId to metaOf(asked), fetched.videoId to metaOf(fetched)) },
+        )
+    }
+
+    /** [record]'s counterpart for the special downloads' own record. */
+    private fun recordOriginal(
+        saved: (Map<String, String>) -> Map<String, String>,
+        meta: (Map<String, SavedSongMetadata>) -> Map<String, SavedSongMetadata>,
+    ) {
+        val savedMap = _savedOriginal.updateAndGet(saved)
+        val metaMap = _savedOriginalMetadata.updateAndGet(meta)
+        if (!::prefs.isInitialized) return
+        synchronized(recordLock) {
+            prefs.edit()
+                .putString(KEY_ORIGINAL_SAVED, json.encodeToString(serializer, savedMap))
+                .putString(KEY_ORIGINAL_SAVED_METADATA, json.encodeToString(metadataSerializer, metaMap))
+                .apply()
+        }
+    }
+
+    /**
      * Apply [saved] and [meta] to the two records and write the result down.
      *
      * Takes transforms rather than finished maps because several downloads
@@ -1087,26 +1252,33 @@ object Downloads {
      * instant where a track is in neither the queue nor the running slot and a
      * [cancel] for it would quietly do nothing.
      */
-    internal fun takeNext(): Song? = synchronized(lock) {
+    internal fun takeNext(): Song? = takeNextJob()?.first
+
+    /**
+     * The next job to fetch, with its kind, or null when the queue is empty.
+     * The kind is read from the job's own journal entry, which is what
+     * [takeNext]'s song-only view cannot say.
+     */
+    internal fun takeNextJob(): Pair<Song, DownloadKind>? = synchronized(lock) {
         val entry = pending.entries.firstOrNull() ?: return null
         pending.remove(entry.key)
         running[entry.key] = null
-        entry.value
+        entry.value to (pendingJobs[entry.key]?.kind ?: DownloadKind.NORMAL)
     }
 
-    /** Attach the job fetching [videoId], unless it has been cancelled meanwhile. */
-    internal fun onRunning(videoId: String, job: Job) {
+    /** Attach the job fetching [jobId], unless it has been cancelled meanwhile. */
+    internal fun onRunning(jobId: String, job: Job) {
         val cancelled = synchronized(lock) {
-            if (videoId !in running) return@synchronized true
-            running[videoId] = job
+            if (jobId !in running) return@synchronized true
+            running[jobId] = job
             false
         }
         if (cancelled) job.cancel()
     }
 
-    /** [videoId] is finished, one way or another, and no longer holds a worker. */
-    internal fun onIdle(videoId: String) {
-        synchronized(lock) { running.remove(videoId) }
+    /** [jobId] is finished, one way or another, and no longer holds a worker. */
+    internal fun onIdle(jobId: String) {
+        synchronized(lock) { running.remove(jobId) }
     }
 
     /** Whether anything is still queued or in flight — see [DownloadService]'s workers. */
@@ -1140,18 +1312,34 @@ object Downloads {
             // the restarted drain picks up where this one stopped rather than
             // in whatever order the old workers happened to be holding.
             val durable = recoverableDownloads(ids, pendingJobs)
-            durable.forEach { job -> pending[job.videoId] = job.toSong() }
-            durable to (ids - durable.map { it.videoId }.toSet())
+            durable.forEach { job -> pending[job.kind.jobId(job.videoId)] = job.toSong() }
+            // What is being given up on, with the kind each job id was
+            // queued under — read from the journal before it is consulted
+            // below, since a job without one ([downloadNow]) is an ordinary
+            // download by construction.
+            val durableIds = durable.map { it.kind.jobId(it.videoId) }.toSet()
+            durable to (ids - durableIds).map { jobId ->
+                jobId to (pendingJobs[jobId]?.kind ?: DownloadKind.NORMAL)
+            }
         }
         if (recoverable.isNotEmpty()) {
             recoverable.forEach { job ->
-                _active.update { it + (job.videoId to DownloadState.Queued) }
-                DownloadSession.queued(job.toSong(), job.from)
+                setActive(job.videoId, job.kind, DownloadState.Queued)
+                sessionQueued(job.toSong(), job.from, job.kind)
             }
             scheduleRecovery(context.applicationContext)
             Log.d(TAG, "kept ${recoverable.size} interrupted download(s) for recovery")
         }
-        abandoned.forEach { fail(it, "Download stopped — tap to retry") }
+        abandoned.forEach { (jobId, kind) ->
+            // The flows are keyed by video id; the strip is only the kind's
+            // own suffix, read back off the job identity it was queued under.
+            val videoId = if (kind == DownloadKind.ORIGINAL) {
+                jobId.removeSuffix("#original")
+            } else {
+                jobId
+            }
+            fail(videoId, "Download stopped — tap to retry", kind)
+        }
     }
 
     /**
@@ -1178,29 +1366,34 @@ object Downloads {
      * shared between them but the two state flows, and both are written through
      * atomic updates for exactly that reason.
      */
-    internal suspend fun run(context: Context, song: Song) = withContext(Dispatchers.IO) {
+    internal suspend fun run(
+        context: Context,
+        song: Song,
+        kind: DownloadKind = DownloadKind.NORMAL,
+    ) = withContext(Dispatchers.IO) {
         val id = song.videoId
+        val jobId = kind.jobId(id)
         // Set before the lookup, not after it. Resolving where a lossless track
         // comes from is the long part of a download, and leaving the row on
         // "Queued" for all of it reads as a queue that has stopped rather than
         // one that is working.
-        _active.update { it + (id to DownloadState.Running(0f)) }
-        DownloadSession.running(id, 0f)
+        setActive(id, kind, DownloadState.Running(0f))
+        DownloadSession.running(jobId, 0f)
 
         try {
-            val plan = prepare(context, song)
+            val plan = prepare(context, song, kind)
             // The manager is showing the row that was tapped, which for a music
             // video is the wrong title and the wrong cover for the file actually
             // being written. Corrected here rather than left to disagree with
             // the notification and with the Downloads page afterwards.
-            DownloadSession.retitle(id, plan.track)
-            transfer(context, song, plan)
+            DownloadSession.retitle(jobId, plan.track)
+            transfer(context, song, plan, kind)
         } catch (e: CancellationException) {
-            clear(id)
+            clear(id, kind)
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "download failed for $id: ${e.message}", e)
-            fail(id, e.friendly())
+            fail(id, e.friendly(), kind)
         }
     }
 
@@ -1225,7 +1418,11 @@ object Downloads {
      * running for a track that is still queued — or for one that gets cancelled
      * before its turn — and a preparation is not a download.
      */
-    internal suspend fun prepare(context: Context, song: Song): Prepared = withContext(Dispatchers.IO) {
+    internal suspend fun prepare(
+        context: Context,
+        song: Song,
+        kind: DownloadKind = DownloadKind.NORMAL,
+    ): Prepared = withContext(Dispatchers.IO) {
         // Downloads preserve the exact item the listener picked. Catalogue
         // matching is a manual playback action and must not silently change a
         // download or its filename.
@@ -1235,7 +1432,27 @@ object Downloads {
         // which rung they are fetching, and re-reading the setting per call
         // would let a change made mid-download splice two renditions into
         // one file.
-        val quality = AppSettings.downloadQuality.value
+        val quality = if (kind == DownloadKind.ORIGINAL) {
+            // The special download saves the rendition the track is played
+            // in, so the setting that caps an ordinary download's file does
+            // not decide it. Lossless is the rung that asks every source
+            // for its bit-exact copy and keeps it.
+            DownloadQuality.LOSSLESS
+        } else {
+            AppSettings.downloadQuality.value
+        }
+
+        if (kind == DownloadKind.ORIGINAL) {
+            // No adoption and no cache copy: either could be a different
+            // rendition, or a file in a different folder than the one being
+            // asked for, and a special download that silently saved
+            // something else would be worse than one that failed. A route
+            // failure likewise propagates instead of falling back to the
+            // song cache's copy.
+            val route = routeFor(context, track, quality, kind)
+            Log.d(TAG, "downloading original ${song.videoId} as .${route.extension} (${route.describe})")
+            return@withContext Prepared(song.videoId, track, route = route, alreadyAt = null)
+        }
 
         // Asked before the lookup rather than after it, unlike the check on the
         // route's own filename below. A file already sitting in Music under a
@@ -1268,7 +1485,7 @@ object Downloads {
             return@withContext Prepared(song.videoId, track, route = route, alreadyAt = null)
         }
         val route = try {
-            routeFor(context, track, quality)
+            routeFor(context, track, quality, kind)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1316,16 +1533,22 @@ object Downloads {
      */
     private const val SPACE_RECHECK_BYTES = 8L * 1024 * 1024
 
-    private suspend fun transfer(context: Context, song: Song, plan: Prepared) {
+    private suspend fun transfer(
+        context: Context,
+        song: Song,
+        plan: Prepared,
+        kind: DownloadKind = DownloadKind.NORMAL,
+    ) {
         val id = song.videoId
+        val jobId = kind.jobId(id)
         val track = plan.track
 
         // Already there from a previous run the record lost track of — adopt it
         // rather than writing a second copy beside it.
         plan.alreadyAt?.let { uri ->
             remember(song, track, uri)
-            DownloadSession.done(id)
-            clear(id)
+            DownloadSession.done(jobId)
+            clear(id, kind)
             return
         }
         val route = plan.route ?: error("Nothing to download")
@@ -1352,8 +1575,11 @@ object Downloads {
                 // taggable route, whether or not the container can carry them:
                 // the player reads that store, and an export that lands in a
                 // format with no lyrics field still keeps its words in the app.
-                if (route.taggable && AppSettings.downloadLyrics.value) {
-                    lyrics = async { LyricsTag.forTrack(context, track) }
+                // A special download asks for the words whatever the
+                // "save lyrics with downloads" setting says — its button
+                // promises them, sidecars included.
+                if (route.taggable && (kind == DownloadKind.ORIGINAL || AppSettings.downloadLyrics.value)) {
+                    lyrics = async { LyricsTag.forTrack(context, track, force = kind == DownloadKind.ORIGINAL) }
                 }
                 // Artwork, by contrast, is only worth fetching where it can be
                 // written: HLS/DASH sidecars or a container that carries tags.
@@ -1362,14 +1588,21 @@ object Downloads {
                 }
 
                 val name = DownloadStore.fileNameFor(track, route.extension)
-                val alreadyThere = DownloadStore.existing(context, name)
+                // Adoption is the ordinary download's alone: a special one
+                // must never adopt the app-private file an ordinary download
+                // left under this name — different folder, different record.
+                val alreadyThere = if (kind == DownloadKind.NORMAL) {
+                    DownloadStore.existing(context, name)
+                } else {
+                    null
+                }
                 if (alreadyThere != null && isOwnedDownload(id, alreadyThere.toString(), _saved.value)) {
                     // Only this song's own earlier file may be adopted. Two
                     // different recordings can sanitise to the same name.
                     Log.d(TAG, "$name is already in Music; adopting it")
                     remember(song, track, alreadyThere)
-                    DownloadSession.done(id)
-                    clear(id)
+                    DownloadSession.done(jobId)
+                    clear(id, kind)
                     return@coroutineScope
                 }
 
@@ -1377,8 +1610,8 @@ object Downloads {
                 if (manifest != null) {
                     val onSegment: (Long, Long) -> Unit = { written, total ->
                         val fraction = written.toFloat() / total
-                        _active.update { it + (id to DownloadState.Running(fraction)) }
-                        DownloadSession.running(id, fraction)
+                        setActive(id, kind, DownloadState.Running(fraction))
+                        DownloadSession.running(jobId, fraction)
                     }
                     val savedUri = if (manifest.dash) {
                         OfflineDash.save(
@@ -1402,22 +1635,28 @@ object Downloads {
                         )
                     }
                     remember(song, track, savedUri, route.downloadFormat)
-                    DownloadSession.done(id)
-                    clear(id)
+                    DownloadSession.done(jobId)
+                    clear(id, kind)
                     Log.d(TAG, "saved offline ${if (manifest.dash) "DASH" else "HLS"} package for $name")
                     return@coroutineScope
                 }
 
                 // Reservation and allocation happen together, so two workers
                 // finishing the same artist/title cannot choose one name.
-                val destination = DownloadStore.reserveAndBegin(context, name, route.mimeType)
+                // A special download reserves in its public folder instead —
+                // the bytes are the same, only where they land differs.
+                val destination = if (kind == DownloadKind.ORIGINAL) {
+                    DownloadStore.reserveOriginal(context, name, route.mimeType, route.extension)
+                } else {
+                    DownloadStore.reserveAndBegin(context, name, route.mimeType)
+                }
                 pending = destination
                 destination.openStream().use { sink ->
                     var checkedAt = 0L
                     route.write(sink) { written, total ->
                         val fraction = written.toFloat() / total
-                        _active.update { it + (id to DownloadState.Running(fraction)) }
-                        DownloadSession.running(id, fraction)
+                        setActive(id, kind, DownloadState.Running(fraction))
+                        DownloadSession.running(jobId, fraction)
                         // The length is known here, so the remainder is exact
                         // rather than estimated: this is the one place a doomed
                         // transfer can be stopped with a real number to report.
@@ -1438,9 +1677,41 @@ object Downloads {
                 val artworkUri = MediaTagger.persistArtwork(context, track.thumbnailUrl, cover)
                 val savedUri = destination.commit()
                 pending = null
-                remember(song, track, savedUri, route.downloadFormat, artworkUri)
-                DownloadSession.done(id)
-                clear(id)
+                if (kind == DownloadKind.ORIGINAL) {
+                    // The words travel with the file as sidecars named for
+                    // the file that actually landed — [destination.name]
+                    // after reservation renames — so another player opening
+                    // it finds its lyrics beside it. Written after the
+                    // commit, best effort: the audio is saved either way.
+                    var lyricsSidecar: Uri? = null
+                    var translationSidecar: Uri? = null
+                    words?.let { found ->
+                        lyricsSidecar = DownloadStore.writeOriginalSidecar(
+                            context,
+                            route.extension,
+                            DownloadStore.sidecarNameFor(destination.name, null),
+                            "text/plain",
+                            found.plain.toByteArray(Charsets.UTF_8),
+                        )
+                        found.translationLrc?.let { translated ->
+                            translationSidecar = DownloadStore.writeOriginalSidecar(
+                                context,
+                                route.extension,
+                                DownloadStore.sidecarNameFor(destination.name, found.translationLanguage),
+                                "text/plain",
+                                translated.toByteArray(Charsets.UTF_8),
+                            )
+                        }
+                    }
+                    rememberOriginal(
+                        song, track, savedUri, route.downloadFormat, artworkUri,
+                        lyricsSidecar, translationSidecar,
+                    )
+                } else {
+                    remember(song, track, savedUri, route.downloadFormat, artworkUri)
+                }
+                DownloadSession.done(jobId)
+                clear(id, kind)
                 Log.d(TAG, "saved $name")
             }
         } catch (e: Throwable) {
@@ -1509,15 +1780,26 @@ object Downloads {
      *   than to the middle of this one. [Downloader.fetch] resolves again after
      *   a mid-download refusal and has to ask for the same rung it started on.
      */
-    private suspend fun routeFor(context: Context, track: Song, quality: DownloadQuality): Route {
+    private suspend fun routeFor(
+        context: Context,
+        track: Song,
+        quality: DownloadQuality,
+        kind: DownloadKind = DownloadKind.NORMAL,
+    ): Route {
+        val original = kind == DownloadKind.ORIGINAL
         val row = SourceRegistry.parseTrackKey(track.videoId)
         row?.let { (configId, trackId) ->
-            fromRow(track, configId, trackId, quality)?.let { kept ->
-                sourceRoute(context, track, kept)?.let { return it }
+            fromRow(track, configId, trackId, quality, kind)?.let { kept ->
+                sourceRoute(context, track, kept, kind)?.let { return it }
+                // The row's own source has the track, but only as a manifest
+                // no single file can be assembled from. A special download
+                // must not quietly save a different rendition instead, so
+                // this is where it stops and says so.
+                if (original) error("Can't save this format as a single file")
             }
         }
-        fromSources(track, quality)?.let { kept ->
-            sourceRoute(context, track, kept)?.let { return it }
+        fromSources(track, quality, kind)?.let { kept ->
+            sourceRoute(context, track, kept, kind)?.let { return it }
         }
         if (row != null) {
             val name = SourceRegistry.config(row.first)?.displayName ?: "its source"
@@ -1526,7 +1808,9 @@ object Downloads {
         // MediaStore.Audio refuses audio/webm on affected Android versions.
         // Keep Opus for app-private downloads, but pin exported downloads to
         // AAC-in-MP4 for both the initial resolve and any mid-transfer retry.
-        val requireM4a = AppSettings.exportDownloads.value
+        // A special download keeps the rendition it was played in, WebM
+        // included — it is filed under Downloads precisely so it can.
+        val requireM4a = !original && AppSettings.exportDownloads.value
         val stream = StreamResolver.resolveForDownload(track.videoId, quality.maxKbps, requireM4a)
         return Route(
             extension = stream.downloadExtension,
@@ -1550,7 +1834,12 @@ object Downloads {
     private class Kept(val stream: SourceStream, val probe: Downloader.Probe)
 
     /** How to write [kept], or null when it can't be filed where downloads go. */
-    private fun sourceRoute(context: Context, track: Song, kept: Kept): Route? {
+    private fun sourceRoute(
+        context: Context,
+        track: Song,
+        kept: Kept,
+        kind: DownloadKind = DownloadKind.NORMAL,
+    ): Route? {
         val stream = kept.stream
         return when (val probe = kept.probe) {
             is Downloader.Probe.File -> Route(
@@ -1585,6 +1874,14 @@ object Downloads {
                             )
                         },
                     )
+                    // A special download is one file or it is nothing: no
+                    // HLS package another player cannot open, and no quiet
+                    // different rendition in its place. [routeFor] turns
+                    // this null into the error the listener reads.
+                    kind == DownloadKind.ORIGINAL -> {
+                        Log.d(TAG, "can't save a ${stream.format.summary} manifest as one file for ${track.videoId}")
+                        null
+                    }
                     // Only a codec the assembler can't file gets this far, and
                     // [keepable] has already kept it out of an export.
                     AppSettings.exportDownloads.value -> {
@@ -1652,9 +1949,17 @@ object Downloads {
      *   spend searching cannot be a window in which the setting changes and the
      *   two halves of one decision disagree.
      */
-    private suspend fun fromSources(track: Song, quality: DownloadQuality): Kept? {
+    private suspend fun fromSources(
+        track: Song,
+        quality: DownloadQuality,
+        kind: DownloadKind = DownloadKind.NORMAL,
+    ): Kept? {
         val target = TrackMatcher.targetOf(track)
         val probes = java.util.concurrent.ConcurrentHashMap<String, Downloader.Probe>()
+        // A special download only: set when a source had this track solely
+        // as a manifest no single file can be assembled from. That is the
+        // one case it must stop on rather than quietly save YouTube's copy.
+        val rejectedUnsplittable = java.util.concurrent.atomic.AtomicBoolean(false)
         // The resolver keeps to [SOURCE_LOOKUP_MS] on its own. This outer bound
         // is only the backstop for a request that ignores cancellation, and
         // landing on it is worth a line in the log, because it means the
@@ -1666,8 +1971,9 @@ object Downloads {
                     target,
                     SourceResolver.requestForDownload(quality),
                     keep = { candidate ->
-                        keepable(candidate, target.durationSec)
-                            ?.also { probes[it.stream.url] = it.probe }
+                        keepable(candidate, target.durationSec, kind) {
+                            rejectedUnsplittable.set(true)
+                        }?.also { probes[it.stream.url] = it.probe }
                             ?.stream
                     },
                     budgetMs = SOURCE_LOOKUP_MS,
@@ -1682,6 +1988,9 @@ object Downloads {
         if (timedOut) {
             Log.w(TAG, "source lookup for ${track.videoId} overran its own budget; downloading it from YouTube")
         }
+        if (stream == null && kind == DownloadKind.ORIGINAL && rejectedUnsplittable.get()) {
+            error("Can't save this format as a single file")
+        }
         stream ?: return null
         return probes[stream.url]?.let { Kept(stream, it) }
     }
@@ -1690,7 +1999,13 @@ object Downloads {
      * [track] from the source it is a row of, as itself — see
      * [SourceResolver.forDownloadOfRow] — or null to match it elsewhere.
      */
-    private suspend fun fromRow(track: Song, configId: String, trackId: String, quality: DownloadQuality): Kept? {
+    private suspend fun fromRow(
+        track: Song,
+        configId: String,
+        trackId: String,
+        quality: DownloadQuality,
+        kind: DownloadKind = DownloadKind.NORMAL,
+    ): Kept? {
         val stream = try {
             SourceResolver.forDownloadOfRow(
                 configId,
@@ -1708,7 +2023,7 @@ object Downloads {
             Log.d(TAG, "${track.videoId}: its own source has nothing to download; matching it elsewhere")
             return null
         }
-        return keepable(stream, TrackMatcher.targetOf(track).durationSec)
+        return keepable(stream, TrackMatcher.targetOf(track).durationSec, kind)
     }
 
     /**
@@ -1730,16 +2045,29 @@ object Downloads {
      *    the codec comes from the bytes and the bitrate from the file's length
      *    over the track's — marked inferred, as an addon's tier-derived 320 is.
      */
-    private suspend fun keepable(stream: SourceStream, durationSec: Int?): Kept? {
+    private suspend fun keepable(
+        stream: SourceStream,
+        durationSec: Int?,
+        kind: DownloadKind = DownloadKind.NORMAL,
+        onRejectedUnsplittable: () -> Unit = {},
+    ): Kept? {
         val probe = Downloader.probe(stream.url, stream.headers, stream.format.codec)
         if (probe == null) {
             Log.d(TAG, "${stream.format.summary}: not a file a download can keep; passing")
             return null
         }
-        val export = AppSettings.exportDownloads.value
+        // A special download is filed by its own container rules (see
+        // DownloadStore.originalRelativePath), never by the export setting:
+        // WebM stays WebM there, in the folder that takes it.
+        val export = kind == DownloadKind.NORMAL && AppSettings.exportDownloads.value
         return when (probe) {
             is Downloader.Probe.Manifest -> {
                 val assembles = DownloadStore.storable(stream.format.codec)?.extension in ManifestFile.EXTENSIONS
+                if (kind == DownloadKind.ORIGINAL && !assembles) {
+                    Log.d(TAG, "${stream.format.summary}: a manifest no single file can be assembled from; passing")
+                    onRejectedUnsplittable()
+                    return null
+                }
                 if (export && !assembles) {
                     Log.d(TAG, "${stream.format.summary}: a manifest an export can't file; passing")
                     return null
@@ -1776,21 +2104,42 @@ object Downloads {
     }
 
     /** Back to "not downloaded" — used for success, where [saved] takes over, and for cancellation. */
-    private fun clear(videoId: String) {
+    private fun clear(videoId: String, kind: DownloadKind = DownloadKind.NORMAL) {
         synchronized(lock) {
-            pendingJobs.remove(videoId)
+            pendingJobs.remove(kind.jobId(videoId))
             persistPendingLocked()
         }
-        _active.update { it - videoId }
+        when (kind) {
+            DownloadKind.NORMAL -> _active.update { it - videoId }
+            DownloadKind.ORIGINAL -> _activeOriginal.update { it - videoId }
+        }
     }
 
-    private fun fail(videoId: String, reason: String) {
+    private fun fail(videoId: String, reason: String, kind: DownloadKind = DownloadKind.NORMAL) {
         synchronized(lock) {
-            pendingJobs.remove(videoId)
+            pendingJobs.remove(kind.jobId(videoId))
             persistPendingLocked()
         }
-        _active.update { it + (videoId to DownloadState.Failed(reason)) }
-        DownloadSession.failed(videoId, reason)
+        setActive(videoId, kind, DownloadState.Failed(reason))
+        DownloadSession.failed(kind.jobId(videoId), reason)
+    }
+
+    /** One track's state in the flow its kind is watched on. */
+    private fun setActive(videoId: String, kind: DownloadKind, state: DownloadState) {
+        when (kind) {
+            DownloadKind.NORMAL -> _active.update { it + (videoId to state) }
+            DownloadKind.ORIGINAL -> _activeOriginal.update { it + (videoId to state) }
+        }
+    }
+
+    /** [DownloadSession.queued] under the job's own session id, so the two kinds never share a row. */
+    private fun sessionQueued(song: Song, from: String?, kind: DownloadKind) {
+        DownloadSession.queued(
+            song = song,
+            from = from,
+            sessionId = kind.jobId(song.videoId),
+            original = kind == DownloadKind.ORIGINAL,
+        )
     }
 
     /**
@@ -1886,6 +2235,13 @@ object Downloads {
         if (_active.value[videoId] is DownloadState.Failed) clear(videoId)
     }
 
+    /** [dismissFailure] for a special download. */
+    fun dismissOriginalFailure(videoId: String) {
+        if (_activeOriginal.value[videoId] is DownloadState.Failed) {
+            clear(videoId, DownloadKind.ORIGINAL)
+        }
+    }
+
     private const val KEY_SAVED = "downloaded_tracks"
 }
 
@@ -1933,6 +2289,13 @@ internal data class SavedSongMetadata(
     val downloadFormat: String? = null,
     /** Stable creation time for downloads that MediaStore does not index. */
     val dateAddedSeconds: Long? = null,
+    /**
+     * Lyrics sidecar written beside a special download, and its translation.
+     * Null on ordinary downloads, which carry their words in the file or in
+     * the app's own store instead.
+     */
+    val sidecarUri: String? = null,
+    val translationSidecarUri: String? = null,
 )
 
 /**

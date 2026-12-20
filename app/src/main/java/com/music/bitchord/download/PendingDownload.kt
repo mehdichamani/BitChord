@@ -15,6 +15,27 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
 /**
+ * Which kind of download a queued job is.
+ *
+ * [NORMAL] is the everyday download. [ORIGINAL] is the special one: the best
+ * rendition the track is played in, saved byte-for-byte to the public
+ * `full_downloaded` folder with its lyrics and translation beside it. The
+ * two are separate jobs for one track — a normal download neither answers
+ * for nor blocks an original one — so the queue identity ([jobId]) carries
+ * the kind, while the record of what is saved is kept per kind in
+ * [Downloads].
+ */
+@Serializable
+enum class DownloadKind {
+    NORMAL,
+    ORIGINAL;
+
+    /** Queue identity for a track downloaded this way. Normal jobs keep the plain video id. */
+    fun jobId(videoId: String): String =
+        if (this == ORIGINAL) "$videoId#original" else videoId
+}
+
+/**
  * The minimum durable description of a queued download. The full [Song] is
  * intentionally not serialized; the resolver only needs these fields to
  * rebuild the row and its destination metadata after a process restart.
@@ -40,6 +61,12 @@ internal data class PendingDownload(
      * journal written before this field still decodes.
      */
     val isExplicit: Boolean? = null,
+    /**
+     * Which kind of download this job is. Defaulted to [DownloadKind.NORMAL]
+     * so a journal written before the special download existed still decodes
+     * as the ordinary downloads it always was.
+     */
+    val kind: DownloadKind = DownloadKind.NORMAL,
 ) {
     fun toSong(): Song = Song(
         videoId = videoId,
@@ -56,7 +83,12 @@ internal data class PendingDownload(
     )
 
     companion object {
-        fun from(song: Song, from: String?, enqueuedAt: Long = System.currentTimeMillis()) = PendingDownload(
+        fun from(
+            song: Song,
+            from: String?,
+            enqueuedAt: Long = System.currentTimeMillis(),
+            kind: DownloadKind = DownloadKind.NORMAL,
+        ) = PendingDownload(
             videoId = song.videoId,
             title = song.title,
             artist = song.artist,
@@ -70,6 +102,7 @@ internal data class PendingDownload(
             from = from,
             enqueuedAt = enqueuedAt,
             isExplicit = song.isExplicit,
+            kind = kind,
         )
     }
 }
@@ -97,4 +130,4 @@ internal object DownloadJobCodec {
 internal fun recoverableDownloads(
     ids: Collection<String>,
     jobs: Map<String, PendingDownload>,
-): List<PendingDownload> = jobs.values.filter { it.videoId in ids }
+): List<PendingDownload> = jobs.values.filter { it.kind.jobId(it.videoId) in ids }

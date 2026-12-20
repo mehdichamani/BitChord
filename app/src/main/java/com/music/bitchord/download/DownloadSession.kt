@@ -68,6 +68,13 @@ object DownloadSession {
         val from: String? = null,
         /** Ask order, so the list reads the way the queue drains. */
         val sequence: Long,
+        /**
+         * Whether this row is a special ("original") download, so a retry
+         * from the manager asks for the same kind again — and so its row
+         * never merges with the ordinary download of the same track, which
+         * is a different job keyed by a different id.
+         */
+        val original: Boolean = false,
     )
 
     data class State(
@@ -141,15 +148,16 @@ object DownloadSession {
      * and two rows for one song would leave the failure on screen next to its
      * own retry.
      */
-    fun queued(song: Song, from: String? = null) {
+    fun queued(song: Song, from: String? = null, sessionId: String = song.videoId, original: Boolean = false) {
         update { state ->
-            val existing = state.items.indexOfFirst { it.videoId == song.videoId }
+            val existing = state.items.indexOfFirst { it.videoId == sessionId }
             val item = Item(
-                videoId = song.videoId,
+                videoId = sessionId,
                 song = song,
                 progress = DownloadProgress.Queued,
                 from = from ?: state.items.getOrNull(existing)?.from,
                 sequence = if (existing >= 0) state.items[existing].sequence else tick(),
+                original = original,
             )
             val items = if (existing >= 0) {
                 state.items.toMutableList().also { it[existing] = item }
