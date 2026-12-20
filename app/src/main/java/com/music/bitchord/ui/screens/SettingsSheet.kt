@@ -132,6 +132,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import com.music.bitchord.ui.haptics.HapticsSettings
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.viewinterop.AndroidView
 import com.music.bitchord.AppIcon
 import androidx.compose.ui.res.stringResource
@@ -285,6 +286,7 @@ fun SettingsScreen(
     val hideLyricsPreview by AppSettings.hideLyricsPreview.collectAsStateWithLifecycle()
     val lyricsSources by AppSettings.lyricsSources.collectAsStateWithLifecycle()
     val translationLanguage by AppSettings.translationLanguage.collectAsStateWithLifecycle()
+    val geminiApiKey by AppSettings.geminiApiKey.collectAsStateWithLifecycle()
     val downloadLyrics by AppSettings.downloadLyrics.collectAsStateWithLifecycle()
     val theme by AppSettings.themeMode.collectAsStateWithLifecycle()
     val appFont by AppSettings.appFont.collectAsStateWithLifecycle()
@@ -437,6 +439,7 @@ fun SettingsScreen(
         }
     }
     var showListenBrainzTokenDialog by remember { mutableStateOf(false) }
+    var showGeminiKeyDialog by remember { mutableStateOf(false) }
 
     val version = remember(context) {
         runCatching {
@@ -1636,6 +1639,19 @@ fun SettingsScreen(
                         onClick = { AppSettings.setDownloadLyrics(!downloadLyrics) },
                     )
                 }
+                val geminiKeyTitle = stringResource(R.string.gemini_api_key)
+                row(geminiKeyTitle, "lyrics", "gemini", "ai", "api key") {
+                    SettingsRow(
+                        icon = SfIcons.Key,
+                        title = geminiKeyTitle,
+                        subtitle = stringResource(
+                            if (geminiApiKey.isBlank()) R.string.gemini_api_key_unset
+                            else R.string.gemini_api_key_set,
+                        ),
+                        trailing = { Chevron() },
+                        onClick = { showGeminiKeyDialog = true },
+                    )
+                }
             }
         }
 
@@ -2367,6 +2383,44 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showListenBrainzTokenDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showGeminiKeyDialog) {
+        var keyInput by remember { mutableStateOf(geminiApiKey) }
+        AlertDialog(
+            onDismissRequest = { showGeminiKeyDialog = false },
+            title = { Text(stringResource(R.string.gemini_api_key)) },
+            text = {
+                Column {
+                    Text(
+                        stringResource(R.string.gemini_api_key_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = keyInput,
+                        onValueChange = { keyInput = it },
+                        label = { Text(stringResource(R.string.gemini_api_key)) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    AppSettings.setGeminiApiKey(keyInput.trim())
+                    showGeminiKeyDialog = false
+                }) {
+                    Text(stringResource(R.string.save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGeminiKeyDialog = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             },

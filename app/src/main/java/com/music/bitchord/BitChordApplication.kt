@@ -161,6 +161,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         }
         AppSettings.init(this, authStore)
         Http.manualOfflineMode = { AppSettings.offlineMode.value }
+        LyricsTranslation.geminiApiKeyProvider = {
+            AppSettings.geminiApiKey.value.takeIf { it.isNotBlank() }
+        }
         if (restoredSession != null) {
             CoroutineScope(Dispatchers.IO).launch { Innertube.ensureSessionScope() }
         }

@@ -660,6 +660,14 @@ object AppSettings {
     val translationLanguage = MutableStateFlow("")
 
     /**
+     * The listener's own Gemini API key for lyric translation, kept as an
+     * encrypted setting secret like every other credential. Blank means
+     * the Google dictionary endpoint only — the key is never compiled in,
+     * so a shared build spends nobody's quota.
+     */
+    val geminiApiKey = MutableStateFlow("")
+
+    /**
      * Plays a looping video behind the cover art on the player when one is
      * published for the track — Spotify's Canvas, Apple's motion artwork.
      *
@@ -1384,6 +1392,7 @@ object AppSettings {
         scrobbleDelaySeconds.value = prefs.getInt(KEY_SCROBBLE_DELAY_SECONDS, 180)
         listenBrainzEnabled.value = prefs.getBoolean(KEY_LISTENBRAINZ_ENABLED, false)
         listenBrainzToken.value = secret(KEY_LISTENBRAINZ_TOKEN)
+        geminiApiKey.value = secret(KEY_GEMINI_API_KEY)
         listenBrainzPrimaryArtistOnly.value = prefs.getBoolean(KEY_LISTENBRAINZ_PRIMARY_ARTIST_ONLY, false)
         resonanceEnabled.value = prefs.getBoolean(KEY_RESONANCE_ENABLED, false)
         resonanceServer.value = prefs.getString(KEY_RESONANCE_SERVER, "").orEmpty()
@@ -2311,6 +2320,12 @@ object AppSettings {
         if (value.isBlank()) ScrobbleRetry.clearListenBrainz()
     }
 
+    fun setGeminiApiKey(value: String) {
+        val trimmed = value.trim()
+        geminiApiKey.value = trimmed
+        putSecret(KEY_GEMINI_API_KEY, trimmed)
+    }
+
     fun setListenBrainzPrimaryArtistOnly(value: Boolean) {
         listenBrainzPrimaryArtistOnly.value = value
         prefs.edit().putBoolean(KEY_LISTENBRAINZ_PRIMARY_ARTIST_ONLY, value).apply()
@@ -2688,6 +2703,7 @@ object AppSettings {
         KEY_LASTFM_API_KEY,
         KEY_LASTFM_SECRET,
         KEY_LISTENBRAINZ_TOKEN,
+        KEY_GEMINI_API_KEY,
         KEY_RESONANCE_API_KEY,
         KEY_SPOTIFY_SPDC_TOKEN,
         KEY_PROXY_PASSWORD,
@@ -2882,6 +2898,7 @@ object AppSettings {
     private const val KEY_SCROBBLE_DELAY_SECONDS = "scrobble_delay_seconds"
     private const val KEY_LISTENBRAINZ_ENABLED = "listenbrainz_enabled"
     private const val KEY_LISTENBRAINZ_TOKEN = "listenbrainz_token"
+    private const val KEY_GEMINI_API_KEY = "gemini_api_key"
     private const val KEY_LISTENBRAINZ_PRIMARY_ARTIST_ONLY = "listenbrainz_primary_artist_only"
     private const val KEY_RESONANCE_ENABLED = "resonance_enabled"
     private const val KEY_RESONANCE_SERVER = "resonance_server"
