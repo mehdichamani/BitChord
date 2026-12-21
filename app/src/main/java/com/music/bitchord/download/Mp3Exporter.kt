@@ -4,6 +4,8 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import com.music.bitchord.data.DebugLog as Log
+import com.music.bitchord.data.lyrics.LyricsTranslation
+import com.music.bitchord.data.lyrics.TranslationEngine
 import java.io.File
 import java.io.FileOutputStream
 
@@ -17,6 +19,13 @@ import java.io.FileOutputStream
  * timestamp — in a USLT frame, which is the field players show for an MP3.
  * There is no year or genre to write: nothing in a downloaded row carries
  * either, and an invented one would be worse than an absent one.
+ *
+ * Provenance rides along quietly: a TENC naming this app as the encoder, a
+ * COMM saying who translated the lyrics and which database they came from,
+ * and TXXX fields carrying the same facts for tag readers. None of it is in
+ * a field a player shows over the title, and none of it claims an engine
+ * the translation did not actually use — [translationEmbedded] gates that
+ * sentence, and the engine itself is only written when it is known.
  */
 internal object Mp3TagWriter {
 
@@ -28,6 +37,9 @@ internal object Mp3TagWriter {
         bilingualLyrics: String?,
         coverBytes: ByteArray?,
         coverMime: String?,
+        translationEngine: TranslationEngine? = null,
+        lyricsSourceLabel: String? = null,
+        translationEmbedded: Boolean = false,
     ): ByteArray {
         val frames = mutableListOf<Pair<String, ByteArray>>()
         fun textFrame(id: String, text: String) {
@@ -43,6 +55,55 @@ internal object Mp3TagWriter {
         textFrame("TPE2", artist)
         if (!album.isNullOrBlank()) textFrame("TALB", album)
         if (trackNumber != null && trackNumber > 0) textFrame("TRCK", trackNumber.toString())
+        textFrame("TENC", "BitChord")
+        // The human-readable credit. The engine sentence is only there when
+        // a translation is actually in the USLT below; the source line stands
+        // on its own whenever the lyrics' database is known.
+        val creditLines = buildList {
+            if (translationEmbedded) {
+                add(
+                    when (translationEngine) {
+                        TranslationEngine.GEMINI ->
+                            "Translated with BitChord app using Gemini API."
+                        TranslationEngine.GOOGLE ->
+                            "Translated with BitChord app using Google Translate."
+                        null -> "Translated with BitChord app."
+                    }
+                )
+            }
+            if (!lyricsSourceLabel.isNullOrBlank()) {
+                add("Lyrics source: ${lyricsSourceLabel.trim()}.")
+            }
+        }
+        if (creditLines.isNotEmpty()) {
+            val body = byteArrayOf(3) +
+                "eng".toByteArray(Charsets.US_ASCII) +
+                byteArrayOf(0) +
+                "BitChord".toByteArray(Charsets.UTF_8) +
+                byteArrayOf(0) +
+                creditLines.joinToString("\n").toByteArray(Charsets.UTF_8)
+            frames += "COMM" to body
+        }
+        // The same facts as custom fields, for readers (and future BitChord
+        // builds) that want them without parsing prose.
+        fun customFrame(name: String, value: String) {
+            if (value.isNotBlank()) {
+                val body = byteArrayOf(3) +
+                    name.toByteArray(Charsets.UTF_8) +
+                    byteArrayOf(0) +
+                    value.toByteArray(Charsets.UTF_8)
+                frames += "TXXX" to body
+            }
+        }
+        if (translationEmbedded && translationEngine != null) {
+            customFrame("BITCHORD_TRANSLATION_ENGINE", translationEngine.name)
+            if (translationEngine == TranslationEngine.GEMINI) {
+                customFrame("BITCHORD_TRANSLATION_MODEL", LyricsTranslation.GEMINI_MODEL)
+            }
+        }
+        if (!lyricsSourceLabel.isNullOrBlank()) {
+            customFrame("BITCHORD_LYRICS_SOURCE", lyricsSourceLabel.trim())
+        }
         if (!bilingualLyrics.isNullOrBlank()) {
             val body = byteArrayOf(3) +
                 "eng".toByteArray(Charsets.US_ASCII) +

@@ -7,6 +7,7 @@ import com.music.bitchord.data.LocaleTags
 import com.music.bitchord.data.lyrics.DownloadedLyrics
 import com.music.bitchord.data.lyrics.LyricsRepository
 import com.music.bitchord.data.lyrics.LyricsTranslation
+import com.music.bitchord.data.lyrics.TranslationEngine
 import com.music.bitchord.data.lyrics.toEnhancedLrc
 import com.music.bitchord.data.lyrics.toLrc
 import com.music.bitchord.data.model.Song
@@ -74,6 +75,10 @@ internal object LyricsTag {
         val translationLrc: String? = null,
         /** Language tag [translationLrc] is in, for the sidecar's file name. */
         val translationLanguage: String? = null,
+        /** Label of the database these lyrics came from, for the file's tag. */
+        val lyricsSourceLabel: String? = null,
+        /** Engine that produced [translationLrc], for the file's tag. */
+        val translationEngine: TranslationEngine? = null,
     ) {
         /** Original and translation interleaved at each timestamp, for the final MP3's lyrics. */
         fun bilingualLrc(): String = mergeBilingual(plain, translationLrc)
@@ -162,6 +167,7 @@ internal object LyricsTag {
         )
         var translationLrc: String? = null
         var translationLanguage: String? = null
+        var translationEngine: TranslationEngine? = null
         try {
             val target = LocaleTags.translationTarget(
                 AppSettings.translationLanguage.value,
@@ -182,6 +188,7 @@ internal object LyricsTag {
                 translationLrc = translation.lines.toLrc()
                     .takeIf { it.isNotBlank() && it.length <= MAX_LRC_CHARS }
                 translationLanguage = target.takeIf { translationLrc != null }
+                translationEngine = translation.engine.takeIf { translationLrc != null }
             }
         } catch (e: CancellationException) {
             throw e
@@ -193,7 +200,14 @@ internal object LyricsTag {
             "saving ${found.source.label} lyrics for ${track.videoId}" +
                 if (enhanced != null) " (word-synced)" else "",
         )
-        return Embeddable(plain = lrc, enhanced = enhanced, translationLrc, translationLanguage)
+        return Embeddable(
+            plain = lrc,
+            enhanced = enhanced,
+            translationLrc = translationLrc,
+            translationLanguage = translationLanguage,
+            lyricsSourceLabel = found.source.label,
+            translationEngine = translationEngine,
+        )
     }
 
     private fun appLanguageTag(context: Context): String =

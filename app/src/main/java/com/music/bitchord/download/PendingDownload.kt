@@ -18,8 +18,9 @@ import kotlinx.serialization.json.Json
  * Which kind of download a queued job is.
  *
  * [NORMAL] is the everyday download. [ORIGINAL] is the special one: the best
- * rendition the track is played in, saved byte-for-byte to the public
- * `full_downloaded` folder with its lyrics and translation beside it. The
+ * rendition the track is played in, saved byte-for-byte to the public Music
+ * folder (raw audio in its hidden `.bitchord-raw` subfolder) with its lyrics
+ * and translation beside the exported MP3. The
  * two are separate jobs for one track — a normal download neither answers
  * for nor blocks an original one — so the queue identity ([jobId]) carries
  * the kind, while the record of what is saved is kept per kind in

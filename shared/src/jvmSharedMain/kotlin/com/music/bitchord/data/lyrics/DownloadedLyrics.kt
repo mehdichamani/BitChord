@@ -94,6 +94,7 @@ object DownloadedLyrics {
         val sourceLanguage: String,
         val targetLanguage: String,
         val lines: List<StoredLine>,
+        val engine: TranslationEngine? = null,
     )
 
     @Serializable
@@ -195,6 +196,7 @@ object DownloadedLyrics {
         sourceLanguage: String,
         translated: List<LyricLine>,
         source: List<LyricLine>,
+        engine: TranslationEngine? = null,
     ) = withContext(Dispatchers.IO) {
         val target = targetLanguage.trim()
         if (target.isEmpty() || translated.isEmpty()) return@withContext
@@ -206,6 +208,7 @@ object DownloadedLyrics {
                     sourceLanguage = sourceLanguage,
                     targetLanguage = target,
                     lines = toStored(translated),
+                    engine = engine,
                 )
                 if (entry.translations[target] == stored) return@withLock
                 writeUnlocked(entry.copy(translations = entry.translations + (target to stored)))

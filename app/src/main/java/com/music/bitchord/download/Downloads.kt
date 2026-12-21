@@ -150,7 +150,7 @@ object Downloads {
 
     /**
      * Special downloads on disk, by video id — the counterpart of [saved] for
-     * the public `full_downloaded` files, sidecars included in the metadata.
+     * the public special-download files, sidecars included in the metadata.
      */
     private val _savedOriginal = MutableStateFlow<Map<String, String>>(emptyMap())
     val savedOriginal: StateFlow<Map<String, String>> = _savedOriginal.asStateFlow()
@@ -645,8 +645,8 @@ object Downloads {
     }
 
     /**
-     * As [savedUri], for a special download: the file in the public
-     * `full_downloaded` folder, verified against the disk the same way.
+     * As [savedUri], for a special download: the raw file in its public
+     * folder, verified against the disk the same way.
      */
     suspend fun savedOriginalUri(context: Context, videoId: String): Uri? = withContext(Dispatchers.IO) {
         val recorded = _savedOriginal.value[videoId] ?: return@withContext null
@@ -665,6 +665,24 @@ object Downloads {
     suspend fun deleteOriginal(context: Context, videoId: String): Boolean = withContext(Dispatchers.IO) {
         val meta = _savedOriginalMetadata.value[videoId]
         var deleted = false
+        meta?.mp3Uri?.let { uri ->
+            if (DownloadStore.delete(context, uri.toUri())) deleted = true
+        }
+        if (meta?.mp3Uri == null) {
+            // Records written before mp3Uri existed: the final MP3 sits as
+            // `<stem>.mp3` beside the raw file (the legacy layout), so
+            // derive it from the raw path instead of leaving it behind.
+            val rawPath = _savedOriginal.value[videoId]?.toUri()?.path
+            val raw = rawPath?.let(::File)
+            val derived = raw?.parentFile?.let { parent ->
+                File(parent, "${raw.name.substringBeforeLast('.', raw.name)}.mp3")
+            }
+            if (derived != null && derived.exists() &&
+                DownloadStore.delete(context, Uri.fromFile(derived))
+            ) {
+                deleted = true
+            }
+        }
         meta?.translationSidecarUri?.let { uri ->
             if (DownloadStore.delete(context, uri.toUri())) deleted = true
         }
@@ -1012,6 +1030,7 @@ object Downloads {
         artworkUri: String? = null,
         sidecarUri: Uri? = null,
         translationSidecarUri: Uri? = null,
+        mp3Uri: Uri? = null,
     ) {
         val ids = setOf(asked.videoId, fetched.videoId)
         val fileModifiedMillis = uri.takeIf { it.scheme == "file" }
@@ -1036,6 +1055,7 @@ object Downloads {
             dateAddedSeconds = dateAddedSeconds,
             sidecarUri = sidecarUri?.toString(),
             translationSidecarUri = translationSidecarUri?.toString(),
+            mp3Uri = mp3Uri?.toString(),
         )
         recordOriginal(
             saved = { it + ids.associateWith { uri.toString() } },
@@ -1714,6 +1734,7 @@ object Downloads {
                             DownloadStore.sidecarNameFor(destination.name, null),
                             "text/plain",
                             found.bilingualLrc().toByteArray(Charsets.UTF_8),
+                            folder = DownloadStore.finalFolder(),
                         )
                         found.translationLrc?.let { translated ->
                             translationSidecar = DownloadStore.writeOriginalSidecar(
@@ -1722,6 +1743,7 @@ object Downloads {
                                 DownloadStore.sidecarNameFor(destination.name, found.translationLanguage),
                                 "text/plain",
                                 translated.toByteArray(Charsets.UTF_8),
+                                folder = DownloadStore.finalFolder(),
                             )
                         }
                     }
@@ -1729,15 +1751,20 @@ object Downloads {
                         song, track, savedUri, route.downloadFormat, artworkUri,
                         lyricsSidecar, translationSidecar,
                     )
-                    // The final MP3 beside the raw original, fully tagged
-                    // with the cover this transfer already fetched. The raw
-                    // file is committed and recorded by now, so an export
-                    // failure fails the row visibly without losing it.
+                    // The final MP3 in the public Music folder, fully tagged
+                    // with the cover this transfer already fetched; the raw
+                    // original stays hidden beside it in `.bitchord-raw`.
+                    // The raw file is committed and recorded by now, so an
+                    // export failure fails the row visibly without losing it.
                     val rawFile = savedUri.takeIf { it.scheme == "file" }?.path?.let(::File)
                     if (rawFile != null && rawFile.exists()) {
                         val stem = destination.name.substringBeforeLast('.', destination.name)
-                        val mp3Part = File(rawFile.parentFile, ".$stem.mp3.part")
-                        val mp3File = File(rawFile.parentFile, "$stem.mp3")
+                        val finalFolder = DownloadStore.finalFolder()
+                        if (!finalFolder.exists() && !finalFolder.mkdirs()) {
+                            error("Could not create ${finalFolder.path}")
+                        }
+                        val mp3Part = File(finalFolder, ".$stem.mp3.part")
+                        val mp3File = File(finalFolder, "$stem.mp3")
                         try {
                             val id3 = Mp3TagWriter.build(
                                 title = track.title,
@@ -1747,11 +1774,22 @@ object Downloads {
                                 bilingualLyrics = words?.bilingualLrc(),
                                 coverBytes = cover?.bytes,
                                 coverMime = cover?.mime,
+                                translationEngine = words?.translationEngine,
+                                lyricsSourceLabel = words?.lyricsSourceLabel,
+                                translationEmbedded = words?.translationLrc != null,
                             )
                             Mp3Exporter.export(rawFile, mp3Part, id3, context.cacheDir)
                             if (!mp3Part.renameTo(mp3File)) error("Could not finish the MP3 export")
                             MediaScannerConnection.scanFile(
                                 context, arrayOf(mp3File.absolutePath), null, null,
+                            )
+                            // Record the final MP3 beside the raw record made
+                            // above, so deleting this download removes it too
+                            // instead of leaving it orphaned in Music.
+                            rememberOriginal(
+                                song, track, savedUri, route.downloadFormat, artworkUri,
+                                lyricsSidecar, translationSidecar,
+                                mp3Uri = Uri.fromFile(mp3File),
                             )
                             Log.d(TAG, "exported $stem.mp3 beside ${destination.name}")
                         } catch (e: CancellationException) {
@@ -2354,6 +2392,12 @@ internal data class SavedSongMetadata(
      */
     val sidecarUri: String? = null,
     val translationSidecarUri: String? = null,
+    /**
+     * Final exported MP3 of a special download. Null on ordinary downloads
+     * and on special records written before the field existed; those derive
+     * the MP3 as the raw file's `<stem>.mp3` neighbour when deleting.
+     */
+    val mp3Uri: String? = null,
 )
 
 /**
