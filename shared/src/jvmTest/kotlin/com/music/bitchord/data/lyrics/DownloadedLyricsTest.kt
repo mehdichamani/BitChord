@@ -49,10 +49,14 @@ class DownloadedLyricsTest {
             assertEquals("LRCLIB", DownloadedLyrics.read("track")?.source)
 
             val translated = listOf(LyricLine(1_000, "hola"), LyricLine(2_000, "mundo"))
-            DownloadedLyrics.saveTranslation("track", "es", "en", translated, source)
+            DownloadedLyrics.saveTranslation(
+                "track", "es", "en", translated, source,
+                engine = TranslationEngine.GEMINI,
+            )
 
             val stored = assertNotNull(DownloadedLyrics.translation("track", "es", source))
             assertEquals("en", stored.sourceLanguage)
+            assertEquals(TranslationEngine.GEMINI, stored.engine)
             assertEquals(translated, DownloadedLyrics.toLines(stored.lines))
             // A different lyric sheet must not inherit the old translation.
             assertNull(DownloadedLyrics.translation("track", "es", source.drop(1)))
@@ -77,7 +81,10 @@ class DownloadedLyricsTest {
             val source = listOf(LyricLine(0, "hello world"))
             val translated = listOf(LyricLine(0, "hola mundo"))
             DownloadedLyrics.saveLyrics("track", null, null, null, source)
-            DownloadedLyrics.saveTranslation("track", "es", "en", translated, source)
+            DownloadedLyrics.saveTranslation(
+                "track", "es", "en", translated, source,
+                engine = TranslationEngine.GOOGLE,
+            )
             LyricsTranslation.clearMemoryCache()
             LyricsTranslation.translationEndpoint = server.url("/translate").toString()
 
@@ -86,6 +93,7 @@ class DownloadedLyricsTest {
             )
 
             assertTrue(result.fromCache)
+            assertEquals(TranslationEngine.GOOGLE, result.engine)
             assertEquals("hola mundo", result.lines.single().text)
             assertEquals(0, server.requestCount)
         } finally {

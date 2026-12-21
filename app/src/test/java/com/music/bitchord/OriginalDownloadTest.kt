@@ -1,5 +1,6 @@
 package com.music.bitchord
 
+import com.music.bitchord.data.lyrics.TranslationEngine
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.download.DownloadJobCodec
 import com.music.bitchord.download.DownloadKind
@@ -63,10 +64,11 @@ class OriginalDownloadTest {
     }
 
     @Test
-    fun everyContainerLandsInTheSameDownloadsFolder() {
-        // Direct-path filing under All Files Access: one folder for every
-        // container, the raw file and its final MP3 and sidecars together.
-        val expected = "Download/${DownloadStore.FOLDER}/${DownloadStore.ORIGINAL_FOLDER}"
+    fun everyContainerLandsInTheSameMusicFolder() {
+        // Direct-path filing under All Files Access: the final MP3 in the
+        // public Music folder (raw audio hidden in its .bitchord-raw
+        // subfolder), whatever container arrived.
+        val expected = "Music/${DownloadStore.FOLDER}"
         assertEquals(expected, DownloadStore.originalRelativePath("webm"))
         assertEquals(expected, DownloadStore.originalRelativePath("flac"))
         assertEquals(expected, DownloadStore.originalRelativePath("m4a"))
@@ -84,6 +86,9 @@ class OriginalDownloadTest {
             bilingualLyrics = "[00:20.78]Thought I found a way\n[00:20.78]فکر کردم",
             coverBytes = cover,
             coverMime = "image/jpeg",
+            translationEngine = TranslationEngine.GEMINI,
+            lyricsSourceLabel = "LRCLIB",
+            translationEmbedded = true,
         )
         assertEquals("ID3", String(id3, 0, 3, Charsets.US_ASCII))
         assertEquals(4, id3[3].toInt()) // ID3v2.4
@@ -93,12 +98,41 @@ class OriginalDownloadTest {
             (id3[9].toInt() and 0x7F)
         assertEquals(id3.size - 10, declaredSize)
         val text = String(id3, Charsets.UTF_8)
-        for (frame in listOf("TIT2", "TPE1", "TPE2", "TALB", "TRCK", "USLT", "APIC")) {
+        for (frame in listOf("TIT2", "TPE1", "TPE2", "TALB", "TRCK", "TENC", "COMM", "TXXX", "USLT", "APIC")) {
             assertTrue("$frame missing", text.contains(frame))
         }
+        // The quiet provenance: encoder name for tag readers, the credit
+        // sentence for a human, custom fields for a machine.
+        assertTrue(text.contains("Translated with BitChord app using Gemini API."))
+        assertTrue(text.contains("Lyrics source: LRCLIB."))
+        assertTrue(text.contains("BITCHORD_TRANSLATION_ENGINE"))
+        assertTrue(text.contains("BITCHORD_LYRICS_SOURCE"))
+        assertTrue(text.contains("gemini-3.5-flash-lite"))
         assertTrue(text.contains("lovely"))
         assertTrue(text.contains("فکر کردم"))
         assertTrue(cover.contentEquals(id3.copyOfRange(id3.size - cover.size, id3.size)))
+    }
+
+    @Test
+    fun mp3HeaderClaimsNoEngineWhenNothingWasTranslated() {
+        val id3 = Mp3TagWriter.build(
+            title = "lovely",
+            artist = "Billie Eilish, Khalid",
+            album = null,
+            trackNumber = null,
+            bilingualLyrics = "[00:20.78]Thought I found a way",
+            coverBytes = null,
+            coverMime = null,
+            lyricsSourceLabel = "LRCLIB",
+        )
+        val text = String(id3, Charsets.UTF_8)
+        // The encoder stamp is always there; the translation sentence and
+        // engine fields are not — nothing in this file was translated.
+        assertTrue(text.contains("TENC"))
+        assertTrue(!text.contains("COMM"))
+        assertTrue(!text.contains("BITCHORD_TRANSLATION_ENGINE"))
+        // The lyrics' own source is still credited.
+        assertTrue(text.contains("Lyrics source: LRCLIB."))
     }
 
     @Test
@@ -150,5 +184,6 @@ class OriginalDownloadTest {
         )
         assertEquals(null, decoded.sidecarUri)
         assertEquals(null, decoded.translationSidecarUri)
+        assertEquals(null, decoded.mp3Uri)
     }
 }

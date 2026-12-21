@@ -42,6 +42,18 @@ import okhttp3.Response
 import java.io.IOException
 
 /**
+ * Which engine produced a translation. Recorded with the answer (see
+ * [LyricsTranslation.Result.Translated]) so a downloaded file can say
+ * honestly who translated its lyrics; null on answers cached before this
+ * field existed.
+ */
+@Serializable
+enum class TranslationEngine {
+    GEMINI,
+    GOOGLE,
+}
+
+/**
  * Lightweight, on-demand lyric translation.
  *
  * Translation models are deliberately not installed on the device. A model for
@@ -56,6 +68,7 @@ object LyricsTranslation {
             val lines: List<LyricLine>,
             val sourceLanguage: String,
             val fromCache: Boolean,
+            val engine: TranslationEngine? = null,
         ) : Result
 
         data class SameLanguage(val language: String) : Result
@@ -82,7 +95,8 @@ object LyricsTranslation {
      * latency matter more than reasoning depth, and its measured answer for
      * a song's lines arrives in a couple of seconds as a strict JSON array.
      */
-    private const val GEMINI_MODEL = "gemini-3.5-flash-lite"
+    // Public so an exported file's tag can name the model that translated it.
+    const val GEMINI_MODEL = "gemini-3.5-flash-lite"
     private const val GEMINI_ENDPOINT =
         "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_MODEL:generateContent"
     private const val GEMINI_TIMEOUT_MS = 25_000L
@@ -171,6 +185,7 @@ object LyricsTranslation {
         val sourceLanguage: String,
         val targetLanguage: String,
         val texts: List<String>,
+        val engine: TranslationEngine? = null,
     )
 
     private data class TextSlot(
@@ -234,6 +249,7 @@ object LyricsTranslation {
                     lines = translated,
                     sourceLanguage = saved.sourceLanguage,
                     fromCache = true,
+                    engine = saved.engine,
                 )
             }
         }
@@ -247,7 +263,10 @@ object LyricsTranslation {
             // Keep the download's own copy in step even when this answer came
             // from the shared cache: the cache may later be trimmed, and this
             // track was asked to keep its lyrics.
-            DownloadedLyrics.saveTranslation(trackId, target, cached.sourceLanguage, rebuilt, lines)
+            DownloadedLyrics.saveTranslation(
+                trackId, target, cached.sourceLanguage, rebuilt, lines,
+                engine = cached.engine,
+            )
             return if (sameLanguage(cached.sourceLanguage, target)) {
                 Result.SameLanguage(cached.sourceLanguage)
             } else {
@@ -255,6 +274,7 @@ object LyricsTranslation {
                     lines = rebuilt,
                     sourceLanguage = cached.sourceLanguage,
                     fromCache = true,
+                    engine = cached.engine,
                 )
             }
         }
@@ -271,11 +291,15 @@ object LyricsTranslation {
                 sourceLanguage = source,
                 targetLanguage = target,
                 texts = texts,
+                engine = TranslationEngine.GEMINI,
             )
             memory.put(cacheKey, entry)
             writeCache(cacheKey, entry)
             val rebuilt = rebuild(lines, slots, texts)
-            DownloadedLyrics.saveTranslation(trackId, target, source, rebuilt, lines)
+            DownloadedLyrics.saveTranslation(
+                trackId, target, source, rebuilt, lines,
+                engine = TranslationEngine.GEMINI,
+            )
             return if (sameLanguage(source, target)) {
                 Result.SameLanguage(source)
             } else {
@@ -283,6 +307,7 @@ object LyricsTranslation {
                     lines = rebuilt,
                     sourceLanguage = source,
                     fromCache = false,
+                    engine = TranslationEngine.GEMINI,
                 )
             }
         }
@@ -333,6 +358,7 @@ object LyricsTranslation {
             sourceLanguage = source,
             targetLanguage = target,
             texts = translated,
+            engine = TranslationEngine.GOOGLE,
         )
         memory.put(cacheKey, entry)
         writeCache(cacheKey, entry)
@@ -340,7 +366,10 @@ object LyricsTranslation {
         val rebuilt = rebuild(lines, slots, translated)
         // A downloaded track keeps this answer in its own store, where neither
         // the cache's size cap nor its eviction can take it away.
-        DownloadedLyrics.saveTranslation(trackId, target, source, rebuilt, lines)
+        DownloadedLyrics.saveTranslation(
+            trackId, target, source, rebuilt, lines,
+            engine = TranslationEngine.GOOGLE,
+        )
 
         return if (sameLanguage(source, target)) {
             Result.SameLanguage(source)
@@ -349,6 +378,7 @@ object LyricsTranslation {
                 lines = rebuilt,
                 sourceLanguage = source,
                 fromCache = false,
+                engine = TranslationEngine.GOOGLE,
             )
         }
     }

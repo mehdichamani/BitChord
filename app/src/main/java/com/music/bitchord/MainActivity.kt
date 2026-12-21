@@ -2610,9 +2610,9 @@ private fun BitChordApp(
             !Environment.isExternalStorageManager()
         ) {
             // Mandatory for this kind only: it writes by direct path into
-            // Download/BitChord/full_downloaded (raw file, final MP3 and
-            // sidecars), which scoped storage refuses any other way. The
-            // system screen is the grant's only door.
+            // Music/BitChord (final MP3 and sidecars, raw audio in its
+            // hidden .bitchord-raw subfolder), which scoped storage refuses
+            // any other way. The system screen is the grant's only door.
             Toast.makeText(context, R.string.all_files_access_required, Toast.LENGTH_LONG).show()
             val intent = Intent(
                 Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
