@@ -104,6 +104,9 @@ class OriginalDownloadTest {
         // The quiet provenance: encoder name for tag readers, the credit
         // sentence for a human, custom fields for a machine.
         assertTrue(text.contains("Translated with BitChord app using Gemini API."))
+        // The COMM descriptor sits right after the language with no zero
+        // byte between: descriptor "BitChord", then its terminator, then text.
+        assertTrue(text.contains("engBitChord\u0000Translated with BitChord app using Gemini API."))
         assertTrue(text.contains("Lyrics source: LRCLIB."))
         assertTrue(text.contains("BITCHORD_TRANSLATION_ENGINE"))
         assertTrue(text.contains("BITCHORD_LYRICS_SOURCE"))

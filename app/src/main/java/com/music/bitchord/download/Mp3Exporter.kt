@@ -76,9 +76,11 @@ internal object Mp3TagWriter {
             }
         }
         if (creditLines.isNotEmpty()) {
+            // COMM is encoding + language + descriptor + terminator + text:
+            // no separator between the language and the descriptor, so the
+            // first zero byte belongs to the descriptor alone.
             val body = byteArrayOf(3) +
                 "eng".toByteArray(Charsets.US_ASCII) +
-                byteArrayOf(0) +
                 "BitChord".toByteArray(Charsets.UTF_8) +
                 byteArrayOf(0) +
                 creditLines.joinToString("\n").toByteArray(Charsets.UTF_8)
