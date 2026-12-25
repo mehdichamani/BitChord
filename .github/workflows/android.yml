@@ -87,29 +87,33 @@ jobs:
             printf 'ADDON_AUTH_SERVER=%s\n' "$ADDON_AUTH_SERVER"
           } > local.properties
 
-      - name: Build signed arm64-v8a and armeabi-v7a release APKs
-        run: >-
-          ./gradlew :app:assembleProdRelease --no-daemon
-          -Pbitchord.bundleWear=false
-          -Pandroid.injected.build.abi=arm64-v8a,armeabi-v7a
-          -Pandroid.injected.testOnly=false
-
-      - name: Collect, rename, verify, and hash APKs
+      - name: Build, collect, verify, and hash arm64-v8a and armeabi-v7a APKs
         run: |
           set -euo pipefail
           mkdir -p dist
-          ARM64_SRC="$(find app/build/outputs app/build/intermediates/apk -name '*arm64-v8a*.apk' -type f 2>/dev/null | head -n 1)"
-          ARMV7_SRC="$(find app/build/outputs app/build/intermediates/apk -name '*armeabi-v7a*.apk' -type f 2>/dev/null | head -n 1)"
-          if [[ -z "$ARM64_SRC" || -z "$ARMV7_SRC" ]]; then
-            echo "Found APKs:"
-            find app/build/outputs app/build/intermediates/apk -name '*.apk' -type f 2>/dev/null || true
-            echo "::error::Missing one or both ABI APKs (arm64-v8a / armeabi-v7a)"
-            exit 1
-          fi
+
+          build_abi() {
+            local abi="$1"
+            ./gradlew :app:assembleProdRelease --no-daemon \
+              -Pbitchord.bundleWear=false \
+              -Pandroid.injected.build.abi="$abi" \
+              -Pandroid.injected.testOnly=false
+            local src
+            src="$(find app/build/outputs app/build/intermediates/apk -name "*${abi}*.apk" -type f 2>/dev/null | head -n 1)"
+            if [[ -z "$src" ]]; then
+              echo "Found APKs for $abi:"
+              find app/build/outputs app/build/intermediates/apk -name '*.apk' -type f 2>/dev/null || true
+              echo "::error::Missing APK for ABI $abi"
+              exit 1
+            fi
+            cp "$src" "dist/BitChord-${TAG}_${abi}.apk"
+          }
+
+          build_abi "arm64-v8a"
+          build_abi "armeabi-v7a"
+
           ARM64_DST="dist/BitChord-${TAG}_arm64-v8a.apk"
           ARMV7_DST="dist/BitChord-${TAG}_armeabi-v7a.apk"
-          cp "$ARM64_SRC" "$ARM64_DST"
-          cp "$ARMV7_SRC" "$ARMV7_DST"
 
           APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
           if [[ -n "$APKSIGNER" ]]; then
