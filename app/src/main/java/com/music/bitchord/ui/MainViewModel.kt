@@ -3416,8 +3416,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 UiState.Error(text(R.string.storage_required_read))
             } else {
                 val exported = LocalMediaRepository.getLocalMusic(context).filter { song ->
-                    song.albumName.contains("BitChord", ignoreCase = true) ||
-                        song.id.contains("BitChord", ignoreCase = true)
+                    song.albumName?.contains("BitChord", ignoreCase = true) == true ||
+                        song.videoId.contains("BitChord", ignoreCase = true)
                 }
                 nonEmpty(exported) { text(R.string.no_local_audio_found) }
             }
