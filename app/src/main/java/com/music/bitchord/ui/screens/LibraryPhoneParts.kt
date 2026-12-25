@@ -66,6 +66,12 @@ fun libraryLinks(): List<LibraryLink> {
             "local:downloads",
         ),
         link(
+            stringResource(R.string.saved_mp3_section),
+            "Music/BitChord",
+            "local:saved_mp3",
+            Icons.Rounded.Download,
+        ),
+        link(
             stringResource(R.string.local_music),
             stringResource(R.string.audio_files_on_device),
             "local:all",
@@ -132,6 +138,7 @@ fun libraryDeviceItems(downloadedReleases: List<SavedCollection>): List<ShelfIte
 fun deviceFolderIcon(browseId: String): ImageVector? = when (browseId) {
     "local:offline" -> Icons.Rounded.Storage
     "local:downloads" -> Icons.Rounded.Download
+    "local:saved_mp3" -> Icons.Rounded.Download
     "local:all" -> Icons.Rounded.Folder
     CACHE_FOLDER_BROWSE_ID -> Icons.Rounded.Storage
     com.music.bitchord.data.webdav.WebDavConfig.BROWSE_ID -> Icons.Rounded.Cloud

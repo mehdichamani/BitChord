@@ -498,6 +498,45 @@ object LyricsTranslation {
     }
 
     /**
+     * Quick check that [apiKey] is accepted by Gemini. Returns success on
+     * HTTP 2xx, or failure with a short human-readable reason otherwise.
+     */
+    suspend fun testGeminiApiKey(apiKey: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val trimmed = apiKey.trim()
+        if (trimmed.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Empty key"))
+        val payload = JsonObject(
+            mapOf(
+                "contents" to JsonArray(
+                    listOf(
+                        JsonObject(
+                            mapOf(
+                                "parts" to JsonArray(
+                                    listOf(JsonObject(mapOf("text" to JsonPrimitive("ping")))),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val request = Request.Builder()
+            .url(GEMINI_ENDPOINT)
+            .header("x-goog-api-key", trimmed)
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        try {
+            geminiClient.newCall(request).execute().use { resp ->
+                if (resp.isSuccessful) Result.success(Unit)
+                else Result.failure(IOException("HTTP ${resp.code}"))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            Result.failure(e)
+        }
+    }
+
+    /**
      * A Gemini answer cut to (source language, lines), or null unless it is
      * exactly the shape, count and non-blankness the caller was promised —
      * a misaligned answer would put the wrong words on the wrong lines, so

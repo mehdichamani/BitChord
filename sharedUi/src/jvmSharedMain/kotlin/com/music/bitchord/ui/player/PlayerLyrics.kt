@@ -3248,6 +3248,9 @@ internal fun rememberLyricsTranslation(
     var translationState by remember(trackId, translationLanguage, lyrics) {
         mutableStateOf<LyricsTranslationUiState>(LyricsTranslationUiState.Idle)
     }
+    var translationEngine by remember(trackId, translationLanguage, lyrics) {
+        mutableStateOf<com.music.bitchord.data.lyrics.LyricsTranslation.TranslationEngine?>(null)
+    }
     var romanizationState by remember(trackId, translationLanguage, lyrics) {
         mutableStateOf<LyricsTranslationUiState>(LyricsTranslationUiState.Idle)
     }
@@ -3322,6 +3325,7 @@ internal fun rememberLyricsTranslation(
                     ) {
                         is LyricsTranslationResult.Translated -> {
                             translationState = LyricsTranslationUiState.Ready(result.lines)
+                            translationEngine = result.engine
                             lyricsDisplayMode = LyricsDisplayMode.Translated
                             translationTransition++
                             haptics.play(Haptic.ToggleOn)
@@ -3402,8 +3406,15 @@ internal fun rememberLyricsTranslation(
             stringResource(Res.string.translating_lyrics_to, translationLanguageName)
         romanizationState is LyricsTranslationUiState.Loading ->
             stringResource(Res.string.romanizing_lyrics)
-        showingTranslation ->
-            stringResource(Res.string.lyrics_translated_to, translationLanguageName)
+        showingTranslation -> {
+            val base = stringResource(Res.string.lyrics_translated_to, translationLanguageName)
+            val engineLabel = when (translationEngine) {
+                com.music.bitchord.data.lyrics.LyricsTranslation.TranslationEngine.GEMINI -> "Gemini"
+                com.music.bitchord.data.lyrics.LyricsTranslation.TranslationEngine.GOOGLE -> "Google"
+                null -> null
+            }
+            if (engineLabel != null) "$base · $engineLabel" else base
+        }
         showingRomanization ->
             stringResource(Res.string.lyrics_romanized)
         translationState is LyricsTranslationUiState.SameLanguage ->

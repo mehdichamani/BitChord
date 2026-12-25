@@ -26,8 +26,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-fork.*$ ]]; then
-            echo "::error::Tag '$TAG' must match v<major>.<minor>.<patch>-fork*"
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+(\.[0-9]+)?)-fork.*$ ]]; then
+            echo "::error::Tag '$TAG' must match v<major>.<minor>[.<patch>]-fork*"
             exit 1
           fi
           TAG_VERSION="${BASH_REMATCH[1]}"
