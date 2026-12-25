@@ -15,6 +15,7 @@ against this folder.
 |---|---|---|---|---|
 | Oboe | https://github.com/google/oboe | 1.11.0 (SHA-256 pinned in `app/src/main/cpp/CMakeLists.txt`) | Apache-2.0 | `libbitchord_exclusive.so` (AAudio exclusive output) |
 | libusb | https://github.com/libusb/libusb | 1.0.27 (SHA-256 pinned in `app/src/main/cpp/CMakeLists.txt`) | LGPL-2.1-or-later | `libbitchord_usb.so` (direct USB output) |
+| LAME | https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz | 3.100 (SHA-256 pinned in `app/src/main/cpp/CMakeLists.txt`) | LGPL-2.0-or-later (`licenses/LAME-LGPL-2.0.txt`) | `libbitchord_mp3.so` (MP3 export) |
 
 ## Adapted code
 

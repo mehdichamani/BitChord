@@ -1,13 +1,17 @@
-name: Android Release APK (arm64-v8a)
+name: Android Release APK (arm64-v8a & armeabi-v7a)
 
-# Fork-only, manual build. It builds the phone APK for 64-bit ARM from the
-# branch it is dispatched on, signed with the owner's release key. No tests and
-# no watch or TV apps: one signed APK, nothing else.
+# Fork-only release workflow.
+# - Pushing a tag matching v*-fork* builds signed arm64-v8a and armeabi-v7a
+#   APKs and publishes a GitHub Release with Persian release notes & SHA-256.
+# - workflow_dispatch builds both APKs as artifacts without creating a Release.
 on:
+  push:
+    tags:
+      - 'v*-fork*'
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-release-apk:
@@ -15,6 +19,33 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Validate tag against versionName
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-fork.*$ ]]; then
+            echo "::error::Tag '$TAG' must match v<major>.<minor>.<patch>-fork*"
+            exit 1
+          fi
+          TAG_VERSION="${BASH_REMATCH[1]}"
+          GRADLE_VERSION="$(sed -n 's/^extra\["bitchordVersionName"\] = "\([^"]*\)"/\1/p' build.gradle.kts)"
+          if [[ "$TAG_VERSION" != "$GRADLE_VERSION" ]]; then
+            echo "::error::Tag version ($TAG_VERSION) does not match bitchordVersionName ($GRADLE_VERSION) in build.gradle.kts"
+            exit 1
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$TAG_VERSION" >> "$GITHUB_ENV"
+
+      - name: Set version env for manual dispatch
+        if: "!startsWith(github.ref, 'refs/tags/')"
+        run: |
+          set -euo pipefail
+          GRADLE_VERSION="$(sed -n 's/^extra\["bitchordVersionName"\] = "\([^"]*\)"/\1/p' build.gradle.kts)"
+          echo "TAG=v${GRADLE_VERSION}-fork" >> "$GITHUB_ENV"
+          echo "VERSION=${GRADLE_VERSION}" >> "$GITHUB_ENV"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -56,24 +87,68 @@ jobs:
             printf 'ADDON_AUTH_SERVER=%s\n' "$ADDON_AUTH_SERVER"
           } > local.properties
 
-      # The injected ABI limits the native build and the packaged APK to
-      # arm64-v8a. bundleWear=false skips the watch bundle the phone build would
-      # otherwise pull in. testOnly=false keeps the APK installable by hand.
-      - name: Build signed arm64-v8a release APK
+      - name: Build signed arm64-v8a and armeabi-v7a release APKs
         run: >-
           ./gradlew :app:assembleProdRelease --no-daemon
           -Pbitchord.bundleWear=false
-          -Pandroid.injected.build.abi=arm64-v8a
+          -Pandroid.injected.build.abi=arm64-v8a,armeabi-v7a
           -Pandroid.injected.testOnly=false
 
-      # The ABI property makes AGP package under intermediates, so both the
-      # regular output and the intermediates directory are offered.
-      - name: Upload the signed APK
+      - name: Collect, rename, verify, and hash APKs
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ARM64_SRC="$(find app/build/outputs app/build/intermediates/apk -name '*arm64-v8a*.apk' -type f 2>/dev/null | head -n 1)"
+          ARMV7_SRC="$(find app/build/outputs app/build/intermediates/apk -name '*armeabi-v7a*.apk' -type f 2>/dev/null | head -n 1)"
+          if [[ -z "$ARM64_SRC" || -z "$ARMV7_SRC" ]]; then
+            echo "Found APKs:"
+            find app/build/outputs app/build/intermediates/apk -name '*.apk' -type f 2>/dev/null || true
+            echo "::error::Missing one or both ABI APKs (arm64-v8a / armeabi-v7a)"
+            exit 1
+          fi
+          ARM64_DST="dist/BitChord-${TAG}_arm64-v8a.apk"
+          ARMV7_DST="dist/BitChord-${TAG}_armeabi-v7a.apk"
+          cp "$ARM64_SRC" "$ARM64_DST"
+          cp "$ARMV7_SRC" "$ARMV7_DST"
+
+          APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$APKSIGNER" ]]; then
+            "$APKSIGNER" verify --print-certs "$ARM64_DST"
+            "$APKSIGNER" verify --print-certs "$ARMV7_DST"
+          fi
+
+          SHA_ARM64="$(sha256sum "$ARM64_DST" | awk '{print $1}')"
+          SHA_ARMV7="$(sha256sum "$ARMV7_DST" | awk '{print $1}')"
+          echo "SHA256_ARM64=$SHA_ARM64" >> "$GITHUB_ENV"
+          echo "SHA256_ARMV7=$SHA_ARMV7" >> "$GITHUB_ENV"
+          echo "ARM64_DST=$ARM64_DST" >> "$GITHUB_ENV"
+          echo "ARMV7_DST=$ARMV7_DST" >> "$GITHUB_ENV"
+
+          ls -lh dist/
+
+      - name: Upload APKs as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: bitchord-release-arm64-v8a
-          path: |
-            app/build/outputs/**/*.apk
-            app/build/intermediates/apk/**/*.apk
+          name: bitchord-release-apks
+          path: dist/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="dist/release-notes.md"
+          sed \
+            -e "s/{{VERSION}}/${VERSION}/g" \
+            -e "s/{{TAG}}/${TAG}/g" \
+            -e "s/{{SHA256_ARM64}}/${SHA256_ARM64}/g" \
+            -e "s/{{SHA256_ARMV7}}/${SHA256_ARMV7}/g" \
+            .github/release-notes/fork.md > "$NOTES_FILE"
+          gh release create "$TAG" "$ARM64_DST" "$ARMV7_DST" \
+            --title "BitChord v${VERSION} (فورک شخصی)" \
+            --notes-file "$NOTES_FILE" \
+            --latest \
+            --verify-tag
