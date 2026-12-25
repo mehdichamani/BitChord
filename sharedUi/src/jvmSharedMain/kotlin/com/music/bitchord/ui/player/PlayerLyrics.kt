@@ -3249,7 +3249,7 @@ internal fun rememberLyricsTranslation(
         mutableStateOf<LyricsTranslationUiState>(LyricsTranslationUiState.Idle)
     }
     var translationEngine by remember(trackId, translationLanguage, lyrics) {
-        mutableStateOf<com.music.bitchord.data.lyrics.LyricsTranslation.TranslationEngine?>(null)
+        mutableStateOf<String?>(null)
     }
     var romanizationState by remember(trackId, translationLanguage, lyrics) {
         mutableStateOf<LyricsTranslationUiState>(LyricsTranslationUiState.Idle)
@@ -3408,12 +3408,7 @@ internal fun rememberLyricsTranslation(
             stringResource(Res.string.romanizing_lyrics)
         showingTranslation -> {
             val base = stringResource(Res.string.lyrics_translated_to, translationLanguageName)
-            val engineLabel = when (translationEngine) {
-                com.music.bitchord.data.lyrics.LyricsTranslation.TranslationEngine.GEMINI -> "Gemini"
-                com.music.bitchord.data.lyrics.LyricsTranslation.TranslationEngine.GOOGLE -> "Google"
-                null -> null
-            }
-            if (engineLabel != null) "$base · $engineLabel" else base
+            if (translationEngine != null) "$base · $translationEngine" else base
         }
         showingRomanization ->
             stringResource(Res.string.lyrics_romanized)

@@ -254,7 +254,14 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         targetLanguageTag: String,
     ): LyricsTranslationResult =
         when (val result = LyricsTranslation.translate(trackId, lines, targetLanguageTag)) {
-            is LyricsTranslation.Result.Translated -> LyricsTranslationResult.Translated(result.lines)
+            is LyricsTranslation.Result.Translated -> LyricsTranslationResult.Translated(
+                lines = result.lines,
+                engine = when (result.engine) {
+                    com.music.bitchord.data.lyrics.TranslationEngine.GEMINI -> "Gemini"
+                    com.music.bitchord.data.lyrics.TranslationEngine.GOOGLE -> "Google"
+                    null -> null
+                },
+            )
             is LyricsTranslation.Result.SameLanguage -> LyricsTranslationResult.SameLanguage(result.language)
             LyricsTranslation.Result.Unavailable -> LyricsTranslationResult.Unavailable
         }
