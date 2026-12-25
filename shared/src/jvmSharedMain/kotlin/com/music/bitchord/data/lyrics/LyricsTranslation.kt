@@ -501,9 +501,9 @@ object LyricsTranslation {
      * Quick check that [apiKey] is accepted by Gemini. Returns success on
      * HTTP 2xx, or failure with a short human-readable reason otherwise.
      */
-    suspend fun testGeminiApiKey(apiKey: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun testGeminiApiKey(apiKey: String): kotlin.Result<Unit> = withContext(Dispatchers.IO) {
         val trimmed = apiKey.trim()
-        if (trimmed.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Empty key"))
+        if (trimmed.isEmpty()) return@withContext kotlin.Result.failure(IllegalArgumentException("Empty key"))
         val payload = JsonObject(
             mapOf(
                 "contents" to JsonArray(
@@ -526,13 +526,13 @@ object LyricsTranslation {
             .build()
         try {
             geminiClient.newCall(request).execute().use { resp ->
-                if (resp.isSuccessful) Result.success(Unit)
-                else Result.failure(IOException("HTTP ${resp.code}"))
+                if (resp.isSuccessful) kotlin.Result.success(Unit)
+                else kotlin.Result.failure(IOException("HTTP ${resp.code}"))
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: IOException) {
-            Result.failure(e)
+            kotlin.Result.failure(e)
         }
     }
 
