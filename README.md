@@ -1,3 +1,9 @@
+<div align="center">
+
+<img src="ForkBanner.png" alt="اسکرین‌شات‌های قابلیت‌های این فورک: کلید Gemini، ترجمه لیریکس، کتابخانه آفلاین Saved MP3 ++ و فایل‌های Music/BitChord" width="100%" />
+
+</div>
+
 # BitChord (فورک شخصی)
 
 این مخزن یک **فورک غیررسمی و شخصی** از [BitChord](https://github.com/kushagrasinghx/BitChord) است که برای افزودن چند قابلیت جدید نگهداری می‌شود.
