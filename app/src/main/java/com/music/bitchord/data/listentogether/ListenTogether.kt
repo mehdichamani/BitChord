@@ -224,8 +224,11 @@ object ListenTogether {
     private val http = HttpClient(OkHttp) {
         engine {
             // Derived from the shared client so a party follows the same proxy
-            // route as the rest of the app, with the quiet-socket timeouts a
-            // streaming-tuned client would otherwise impose.
+            // route as the rest of the app (Offline Mode interceptor included),
+            // with the quiet-socket timeouts a streaming-tuned client would
+            // otherwise impose. A party can sit paused for ten minutes and the
+            // connection is not in trouble — the server's own heartbeat and
+            // the ping below are what say whether it is.
             preconfigured = Http.transportClient.newBuilder()
                 .readTimeout(0, TimeUnit.MILLISECONDS)
                 .connectTimeout(15, TimeUnit.SECONDS)

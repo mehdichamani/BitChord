@@ -20,6 +20,7 @@ import com.music.bitchord.auth.AuthStore
 import com.music.bitchord.data.DebugLog
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.YouTubeThumbnailFallback
+import com.music.bitchord.data.lyrics.DownloadedLyrics
 import com.music.bitchord.data.lyrics.LyricsTranslation
 import androidx.appcompat.app.AppCompatDelegate
 import com.music.bitchord.ui.player.AndroidPlayerHost
@@ -44,6 +45,7 @@ import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.stats.ArtistFacts
 import com.music.bitchord.data.stats.ListeningStats
 import com.music.bitchord.download.Downloads
+import java.io.File
 import com.music.bitchord.download.PlaylistSync
 import androidx.work.Configuration
 import kotlinx.coroutines.CoroutineScope
@@ -114,7 +116,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // Full tag (zh-Hant / zh-Hans preserved); Innertube maps to hl/gl.
         Innertube.appLanguage = { AppCompatDelegate.getApplicationLocales().get(0)?.toLanguageTag() }
         migrateScriptOnlyAppLocale()
-        LyricsTranslation.cacheDir = cacheDir
+        LyricsTranslation.cacheDir = File(noBackupFilesDir, "lyrics-translations")
+        LyricsTranslation.legacyCacheDir = cacheDir
+        DownloadedLyrics.dir = File(noBackupFilesDir, "downloaded-lyrics")
         // PlaybackService shares this process, so seeding the cookie here means
         // stream resolution is authenticated from the first play onwards.
         authStore = AuthStore(this)
@@ -155,9 +159,12 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             // first would restore it into the value about to be wiped.
             restoredSession.profiles.firstOrNull { it.profileId == restoredSession.activeProfileId }
                 ?.let { Innertube.selectChannel(it.pageId, it.dataSyncId, it.authUser) }
-            CoroutineScope(Dispatchers.IO).launch { Innertube.ensureSessionScope() }
         }
         AppSettings.init(this, authStore)
+        Http.manualOfflineMode = { AppSettings.offlineMode.value }
+        if (restoredSession != null) {
+            CoroutineScope(Dispatchers.IO).launch { Innertube.ensureSessionScope() }
+        }
         // The durable scrobble queue: it has to be open before the first listen
         // can be accepted, and delivery starts from the flush below.
         ScrobbleRetry.install(this)
@@ -271,7 +278,8 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // Artwork follows the same proxy route as the music it illustrates.
         // The transport client, since WebDAV covers carry their credential
         // per request (WebDavCoilAuth); and a dispatcher of its own, as
-        // before, so a screen of artwork never queues audio requests.
+        // before, so a screen of artwork never queues audio requests. The
+        // transport client already carries the Offline Mode interceptor.
         Http.transportClient.newBuilder()
             .dispatcher(okhttp3.Dispatcher())
             .addInterceptor { chain ->

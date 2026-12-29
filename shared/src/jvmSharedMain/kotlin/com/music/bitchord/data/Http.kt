@@ -10,6 +10,7 @@ import okio.BufferedSource
 import okio.ForwardingSource
 import okio.Source
 import okio.buffer
+import java.io.IOException
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
@@ -50,6 +51,10 @@ import java.util.concurrent.atomic.AtomicLong
  * request was slow.
  */
 object Http {
+
+    /** Android binds this to the user's explicit offline-mode preference. */
+    @Volatile
+    var manualOfflineMode: () -> Boolean = { false }
 
     // ---- Temporary data-usage instrumentation --------------------------
     //
@@ -125,6 +130,12 @@ object Http {
     }
     // ---- End temporary instrumentation ----------------------------------
 
+    /** Reuse this on app-owned OkHttp clients so explicit offline mode covers them too. */
+    val offlineModeInterceptor = okhttp3.Interceptor { chain ->
+        if (manualOfflineMode()) throw IOException("Offline mode is enabled")
+        chain.proceed(chain.request())
+    }
+
     /**
      * Adds the WebDAV Basic credential to requests aimed at the configured
      * server, so both PROPFIND listings and ExoPlayer's media fetches (which
@@ -193,6 +204,9 @@ object Http {
         .proxySelector(ProxyRouter.selector)
         .proxyAuthenticator(ProxyRouter.proxyAuthenticator)
         .addInterceptor(ProxyRouter.failClosedInterceptor)
+        // Explicit Offline Mode: every client derived from this base client
+        // (transport, WebDAV, Coil artwork, addon engines) inherits this.
+        .addInterceptor(offlineModeInterceptor)
         .apply { if (USAGE_LOGGING_ENABLED) addNetworkInterceptor(usageInterceptor) }
         .build()
 
