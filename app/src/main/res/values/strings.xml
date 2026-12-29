@@ -559,7 +559,9 @@
     <string name="dislike">Dislike</string>
     <string name="done">Done</string>
     <string name="download">Download</string>
-    <string name="download_original">Download MP3 + Lyrics + translate</string>
+    <string name="download_original">Save MP3 ++</string>
+    <string name="save_all_as_mp3">Save All as MP3 ++</string>
+    <string name="original_nothing_to_save">Nothing left to save</string>
     <string name="saved_mp3_section">Saved MP3 ++</string>
     <string name="gemini_api_key_test">Test key</string>
     <string name="gemini_api_key_testing">Testing…</string>

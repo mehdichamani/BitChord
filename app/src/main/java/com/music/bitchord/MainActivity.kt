@@ -2592,9 +2592,27 @@ private fun BitChordApp(
         startDownload(listOf(withDuration), null)
     }
 
+    // A row reached without artwork saves a coverless file forever; the
+    // playing track's cover is the backstop, as for its duration above.
+    val withOriginalMetadata: (Song) -> Song = { song ->
+        var withDuration = if (song.durationMillis() <= 0L &&
+            player.song?.videoId == song.videoId && player.durationMs > 0L
+        ) {
+            song.copy(durationText = formatDurationText(player.durationMs))
+        } else {
+            song
+        }
+        if (withDuration.thumbnailUrl.isNullOrBlank()) {
+            player.song?.takeIf { it.videoId == song.videoId }
+                ?.thumbnailUrl?.takeIf { it.isNotBlank() }
+                ?.let { withDuration = withDuration.copy(thumbnailUrl = it) }
+        }
+        withDuration
+    }
+
     /**
-     * One track as a special download: the rendition it is played in,
-     * saved byte-for-byte to the public folder with its lyrics beside it.
+     * Tracks as special downloads: the rendition they are played in, saved
+     * byte-for-byte to the public folder with their lyrics and translations.
      *
      * Deliberately not [startDownload]: that path filters out tracks an
      * ordinary download already saved, refuses on a metered connection and
@@ -2603,68 +2621,80 @@ private fun BitChordApp(
      * one refusal repeated here, so the row can say why instead of failing
      * inaudibly inside the queue.
      */
-    val downloadOriginalSong: (Song) -> Unit = { song ->
-        if (AppSettings.offlineMode.value) {
-            Toast.makeText(context, R.string.offline_mode_enabled, Toast.LENGTH_LONG).show()
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-            !Environment.isExternalStorageManager()
-        ) {
-            // Mandatory for this kind only: it writes by direct path into
-            // Music/BitChord (final MP3 and sidecars, raw audio in its
-            // hidden .bitchord-raw subfolder), which scoped storage refuses
-            // any other way. The system screen is the grant's only door.
-            Toast.makeText(context, R.string.all_files_access_required, Toast.LENGTH_LONG).show()
-            val intent = Intent(
-                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                Uri.parse("package:${context.packageName}"),
-            )
-            runCatching { context.startActivity(intent) }.onFailure {
-                runCatching {
-                    context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+    val startOriginalDownloads: (List<Song>) -> Unit = { requested ->
+        val saveable = requested
+            .filterNot { it.usesDeviceLikes(signedIn) }
+            .distinctBy { it.videoId }
+            .filter { it.videoId !in Downloads.savedOriginal.value }
+            .map(withOriginalMetadata)
+        when {
+            saveable.isEmpty() -> Toast.makeText(
+                context,
+                R.string.original_nothing_to_save,
+                Toast.LENGTH_SHORT,
+            ).show()
+            AppSettings.offlineMode.value -> Toast.makeText(
+                context,
+                R.string.offline_mode_enabled,
+                Toast.LENGTH_LONG,
+            ).show()
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                !Environment.isExternalStorageManager() -> {
+                // Mandatory for this kind only: it writes by direct path into
+                // Music/BitChord (final MP3 and sidecars, raw audio in its
+                // hidden .bitchord-raw subfolder), which scoped storage refuses
+                // any other way. The system screen is the grant's only door.
+                Toast.makeText(context, R.string.all_files_access_required, Toast.LENGTH_LONG).show()
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:${context.packageName}"),
+                )
+                runCatching { context.startActivity(intent) }.onFailure {
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    }
                 }
             }
-        } else {
-            var withDuration = if (song.durationMillis() <= 0L &&
-                player.song?.videoId == song.videoId && player.durationMs > 0L
-            ) {
-                song.copy(durationText = formatDurationText(player.durationMs))
-            } else {
-                song
-            }
-            // A row reached without artwork saves a coverless file forever;
-            // the playing track's own cover is the backstop already used
-            // for its duration above. The final MP3's art comes from here.
-            if (withDuration.thumbnailUrl.isNullOrBlank()) {
-                player.song?.takeIf { it.videoId == song.videoId }
-                    ?.thumbnailUrl?.takeIf { it.isNotBlank() }
-                    ?.let { withDuration = withDuration.copy(thumbnailUrl = it) }
-            }
-            // A special download always lands in a public folder, so below
-            // API 29 the storage permission is needed whatever the export
-            // setting — the same round trip an ordinary batch takes.
-            val needsStorage = DownloadStore.needsLegacyPermission() &&
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                ) != PackageManager.PERMISSION_GRANTED
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS,
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
-                notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            if (needsStorage) {
-                downloadPending = listOf(withDuration)
-                downloadPendingFrom = null
-                downloadPendingOriginal = true
-                storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            } else {
-                Downloads.enqueue(context, withDuration, null, DownloadKind.ORIGINAL)
+            else -> {
+                // A special download always lands in a public folder, so below
+                // API 29 the storage permission is needed whatever the export
+                // setting — the same round trip an ordinary batch takes.
+                val needsStorage = DownloadStore.needsLegacyPermission() &&
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                    ) != PackageManager.PERMISSION_GRANTED
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                if (needsStorage) {
+                    downloadPending = saveable
+                    downloadPendingFrom = null
+                    downloadPendingOriginal = true
+                    storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                } else {
+                    saveable.forEach {
+                        Downloads.enqueue(context, it, null, DownloadKind.ORIGINAL)
+                    }
+                    if (saveable.size > 1) {
+                        val message = context.resources.getQuantityString(
+                            R.plurals.downloading_song_count,
+                            saveable.size,
+                            saveable.size,
+                        )
+                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
     }
+    val downloadOriginalSong: (Song) -> Unit = { song -> startOriginalDownloads(listOf(song)) }
+    val downloadOriginalSongs: (List<Song>) -> Unit = { songs -> startOriginalDownloads(songs) }
 
     val performQueueBulkAction: suspend (List<Song>, QueueBulkAction) -> Boolean = { songs, action ->
         try {
@@ -3596,6 +3626,7 @@ private fun BitChordApp(
                                             null
                                         },
                                         onDownload = if (isCache) downloadFromCache else null,
+                                        onDownloadOriginal = if (isCache) downloadOriginalSongs else null,
                                         onRemoveFromCache = if (isCache) removeFromCache else null,
                                         tabs = if (isDevice) LocalFolderTab.DEVICE else LocalFolderTab.BASIC,
                                         playlists = if (isDevice) offlinePlaylistGroups else emptyList(),
@@ -5774,6 +5805,9 @@ private fun BitChordApp(
                                 )
                             },
                     )
+                }.takeIf { downloadable },
+                onDownloadAllOriginal = act { songs ->
+                    downloadOriginalSongs(songs)
                 }.takeIf { downloadable },
                 // The same link a share off YouTube Music's own overflow
                 // gives — built from the browse id rather than fetched,

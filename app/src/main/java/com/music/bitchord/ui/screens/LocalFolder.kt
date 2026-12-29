@@ -136,6 +136,8 @@ class LocalFolder(
      * header, and Download on the selection.
      */
     val onDownload: ((List<Song>) -> Unit)? = null,
+    /** Cached songs only: saves tracks as tagged MP3s with lyrics and translation. */
+    val onDownloadOriginal: ((List<Song>) -> Unit)? = null,
     /** Cached songs only: takes the selection out of the song cache. */
     val onRemoveFromCache: ((List<Song>) -> Unit)? = null,
     /** Which ways of looking at the tracks this folder offers, in order. */

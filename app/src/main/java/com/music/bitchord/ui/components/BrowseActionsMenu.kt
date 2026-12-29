@@ -113,6 +113,8 @@ fun BrowseActionsMenu(
     /** Null where the menu was opened from the page it would navigate to. */
     onOpen: (() -> Unit)? = null,
     onDownloadAll: (() -> Unit)? = null,
+    /** Saves every track of the release as a tagged MP3 with lyrics and translation. */
+    onDownloadAllOriginal: (() -> Unit)? = null,
     /**
      * Shares the release's own YouTube Music link — the album/playlist
      * counterpart to a track's own Share tile in [SongActionsMenu]. Null for
@@ -236,6 +238,32 @@ fun BrowseActionsMenu(
                         else -> SfIcons.Download
                     },
                     label = stringResource(R.string.download_all),
+                    value = when {
+                        waiting -> stringResource(R.string.downloading)
+                        downloaded -> stringResource(R.string.downloaded)
+                        else -> null
+                    },
+                    onClick = download,
+                )
+            }
+            onDownloadAllOriginal?.let { download ->
+                val active by Downloads.activeOriginal.collectAsStateWithLifecycle()
+                val saved by Downloads.savedOriginal.collectAsStateWithLifecycle()
+                val ids = remember(target.songs) { target.songs.mapTo(HashSet()) { it.videoId } }
+                val waiting = ids.any { id ->
+                    when (active[id]) {
+                        is DownloadState.Queued, is DownloadState.Running -> true
+                        else -> false
+                    }
+                }
+                val downloaded = !waiting && ids.isNotEmpty() && ids.all { it in saved }
+                ActionRow(
+                    icon = when {
+                        waiting -> SfIcons.Clock
+                        downloaded -> SfIcons.Downloaded
+                        else -> SfIcons.Download
+                    },
+                    label = stringResource(R.string.save_all_as_mp3),
                     value = when {
                         waiting -> stringResource(R.string.downloading)
                         downloaded -> stringResource(R.string.downloaded)
