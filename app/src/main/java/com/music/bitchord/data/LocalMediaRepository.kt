@@ -176,6 +176,40 @@ object LocalMediaRepository {
     }
 
     /**
+     * Returns only the MP3s exported into `Music/BitChord` (excluding `.bitchord-raw`).
+     */
+    suspend fun getSavedMp3Music(context: Context): List<Song> = withContext(Dispatchers.IO) {
+        val uris = mutableSetOf<String>()
+        runCatching {
+            val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.MediaColumns.RELATIVE_PATH
+            } else {
+                MediaStore.Audio.Media.DATA
+            }
+            val selection = "$pathCol LIKE ?"
+            val selectionArgs = arrayOf("%Music/${DownloadStore.FOLDER}%")
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Audio.Media._ID, pathCol),
+                selection,
+                selectionArgs,
+                null,
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val pIdx = cursor.getColumnIndexOrThrow(pathCol)
+                while (cursor.moveToNext()) {
+                    val rel = cursor.getString(pIdx) ?: continue
+                    if (rel.contains("/${DownloadStore.RAW_FOLDER}/")) continue
+                    val id = cursor.getLong(idIdx)
+                    uris.add(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString())
+                }
+            }
+        }
+        if (uris.isEmpty()) return@withContext emptyList()
+        getLocalMusic(context).filter { it.localUri in uris }
+    }
+
+    /**
      * The parts of a scanner row worth reading back — everything else about a
      * download is better known from the record that made it.
      */

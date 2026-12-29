@@ -3412,6 +3412,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 offlineLibraryState(context)
             browseId == "local:downloads" ->
                 nonEmpty(Downloads.getDownloadedSongs(context)) { "No downloaded tracks" }
+            browseId == "local:saved_mp3" -> if (!LocalMediaRepository.hasStoragePermission(context)) {
+                UiState.Error(text(R.string.storage_required_read))
+            } else {
+                nonEmpty(LocalMediaRepository.getSavedMp3Music(context)) { text(R.string.no_local_audio_found) }
+            }
             browseId == CACHE_FOLDER_BROWSE_ID -> cachedSongsState()
             browseId == "local:all" -> if (!LocalMediaRepository.hasStoragePermission(context)) {
                 UiState.Error(text(R.string.storage_required_read))

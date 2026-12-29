@@ -559,7 +559,12 @@
     <string name="dislike">Dislike</string>
     <string name="done">Done</string>
     <string name="download">Download</string>
-    <string name="download_original">Download original</string>
+    <string name="download_original">Download MP3 + Lyrics + translate</string>
+    <string name="saved_mp3_section">Saved MP3 ++</string>
+    <string name="gemini_api_key_test">Test key</string>
+    <string name="gemini_api_key_testing">Testing…</string>
+    <string name="gemini_api_key_valid">Key is valid</string>
+    <string name="gemini_api_key_invalid">Key test failed</string>
     <string name="download_quality_dialog_subtitle">For files kept on this device</string>
     <string name="downloaded">Downloaded</string>
     <string name="original_saved">Original saved</string>

@@ -2630,6 +2630,12 @@ fun SettingsScreen(
 
     if (showGeminiKeyDialog) {
         var keyInput by remember { mutableStateOf(geminiApiKey) }
+        var testStatus by remember { mutableStateOf<String?>(null) }
+        var testOk by remember { mutableStateOf<Boolean?>(null) }
+        var testing by remember { mutableStateOf(false) }
+        val testValidLabel = stringResource(R.string.gemini_api_key_valid)
+        val testInvalidLabel = stringResource(R.string.gemini_api_key_invalid)
+        val testScope = rememberCoroutineScope()
         AlertDialog(
             onDismissRequest = { showGeminiKeyDialog = false },
             title = { Text(stringResource(R.string.gemini_api_key)) },
@@ -2642,12 +2648,60 @@ fun SettingsScreen(
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
                         value = keyInput,
-                        onValueChange = { keyInput = it },
+                        onValueChange = {
+                            keyInput = it
+                            testStatus = null
+                            testOk = null
+                        },
                         label = { Text(stringResource(R.string.gemini_api_key)) },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(
+                            enabled = keyInput.isNotBlank() && !testing,
+                            onClick = {
+                                testing = true
+                                testStatus = null
+                                testOk = null
+                                testScope.launch {
+                                    val result = com.music.bitchord.data.lyrics.LyricsTranslation
+                                        .testGeminiApiKey(keyInput)
+                                    testing = false
+                                    if (result.isSuccess) {
+                                        testOk = true
+                                        testStatus = testValidLabel
+                                    } else {
+                                        testOk = false
+                                        val msg = result.exceptionOrNull()?.message
+                                        testStatus = if (msg.isNullOrBlank()) testInvalidLabel else "$testInvalidLabel ($msg)"
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (testing) R.string.gemini_api_key_testing else R.string.gemini_api_key_test,
+                                ),
+                            )
+                        }
+                        testStatus?.let { status ->
+                            Text(
+                                text = status,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (testOk == true) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
