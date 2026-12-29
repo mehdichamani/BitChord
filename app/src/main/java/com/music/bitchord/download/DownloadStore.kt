@@ -59,6 +59,16 @@ object DownloadStore {
     /** The subfolder of Music that everything lands in. */
     const val FOLDER = "BitChord"
 
+    /** Legacy subfolder for special ("original") downloads inside Download. */
+    const val ORIGINAL_FOLDER = "full_downloaded"
+
+    /**
+     * Where a special download's raw audio hides, inside the Music folder
+     * beside the final MP3 it was exported from. The leading dot keeps the
+     * scanner and most file managers out of it.
+     */
+    const val RAW_FOLDER = ".bitchord-raw"
+
     private val relativePath = "${Environment.DIRECTORY_MUSIC}/$FOLDER"
 
     /**
@@ -333,6 +343,12 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
         private val part: File?,
         /** Set on the legacy path only: what [part] is renamed to. */
         private val target: File?,
+        /**
+         * Whether committing hands the file to the media scanner. Raw audio
+         * in the hidden `.bitchord-raw` folder opts out: nothing outside
+         * this app should index it, and this app reaches it by path.
+         */
+        private val scanOnCommit: Boolean = true,
     ) {
         internal var releaseReservation: (() -> Unit)? = null
         private var reservationReleased = false
@@ -365,12 +381,14 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
                 if (!part.renameTo(target)) error("Could not finish writing $name")
                 // Nothing indexes a file that simply appeared; without this it
                 // is on disk and invisible to every app that lists media.
-                MediaScannerConnection.scanFile(
-                    context,
-                    arrayOf(target.absolutePath),
-                    null,
-                    null,
-                )
+                if (scanOnCommit) {
+                    MediaScannerConnection.scanFile(
+                        context,
+                        arrayOf(target.absolutePath),
+                        null,
+                        null,
+                    )
+                }
                 return Uri.fromFile(target)
             }
             context.contentResolver.update(
@@ -540,4 +558,140 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
 
     private fun privateFile(context: Context, name: String) =
         File(File(context.filesDir, "downloads"), name)
+
+    // ---- Special ("original") downloads -----------------------------------
+    //
+    // A special download is filed by direct path under the All Files Access
+    // the listener grants for it (see MainActivity's special-download tap).
+    // Direct paths are what the earlier MediaStore filing could not give:
+    // the audio collection refuses `audio/webm` on affected Android
+    // versions (measured on a Galaxy S24 Ultra: "Unsupported MIME type
+    // audio/webm"), and the store appends `.txt` to a `.lrc` sidecar filed
+    // as text/plain. Both vanish when the app simply writes the files.
+    //
+    // The final MP3 and its lyrics sidecars land in the public Music folder
+    // (`Music/BitChord`, the same folder ordinary downloads use), where
+    // every other player looks and pairs a `.lrc` by stem. The raw audio
+    // the MP3 was exported from hides in a `.bitchord-raw` subfolder of that
+    // same folder: the leading dot keeps the scanner and file managers out,
+    // and this app reads it back by its recorded `file://` path instead.
+    // Downloads written before this layout stay where they are in the
+    // legacy `Download/BitChord/full_downloaded` folder ([originalFolder]);
+    // their records still name those paths, so nothing moves under them.
+
+    /** Where a special download's final MP3 lands, whatever its container. */
+    internal fun originalRelativePath(extension: String): String =
+        "${Environment.DIRECTORY_MUSIC}/$FOLDER"
+
+    /** The folder a special download's final MP3 and sidecars are written to. */
+    @Suppress("DEPRECATION")
+    internal fun finalFolder(): File = File(
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+        FOLDER,
+    )
+
+    /** The hidden folder holding a special download's raw audio. */
+    internal fun rawFolder(): File = File(finalFolder(), RAW_FOLDER)
+
+    /** The legacy folder earlier special downloads were written to by direct path. */
+    @Suppress("DEPRECATION")
+    internal fun originalFolder(): File = File(
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+        "$FOLDER/$ORIGINAL_FOLDER",
+    )
+
+    /**
+     * The sidecar file name for [audioName]: the same stem with an `.lrc`
+     * ending, or `.<language>.lrc` for a translation. The language is a
+     * settings value, so anything that is not a letter, digit or dash is
+     * stripped rather than allowed to become a path.
+     */
+    internal fun sidecarNameFor(audioName: String, language: String?): String {
+        val stem = audioName.substringBeforeLast('.', audioName)
+        val suffix = language
+            ?.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+            ?.trim('-', '_')
+        return if (suffix.isNullOrBlank()) "$stem.lrc" else "$stem.$suffix.lrc"
+    }
+
+    /**
+     * The uri of a special download's raw audio already saved under [name],
+     * or null. Looks in the hidden raw folder first, then the legacy one
+     * earlier downloads were written to.
+     */
+    fun existingOriginal(context: Context, name: String, extension: String): Uri? =
+        File(rawFolder(), name).takeIf { it.exists() }?.let(Uri::fromFile)
+            ?: File(originalFolder(), name).takeIf { it.exists() }?.let(Uri::fromFile)
+
+    /** Reserve a destination name for a special download, as [reserveAndBegin] does for an ordinary one. */
+    fun reserveOriginal(context: Context, baseName: String, mimeType: String, extension: String): Pending =
+        synchronized(nameLock) {
+            val dot = baseName.lastIndexOf('.')
+            val stem = if (dot > 0) baseName.substring(0, dot) else baseName
+            val suffix = if (dot > 0) baseName.substring(dot) else ""
+            var candidate = baseName
+            var number = 2
+            // The candidate is taken if the raw file exists in either layout,
+            // or if a final MP3 already sits under this stem in either folder:
+            // the MP3 export renames onto its name, and silently overwriting
+            // an earlier download's file would lose it without a word.
+            while (true) {
+                val candidateStem = candidate.substringBeforeLast('.', candidate)
+                if (candidate !in reservedNames &&
+                    existingOriginal(context, candidate, extension) == null &&
+                    !File(finalFolder(), "$candidateStem.mp3").exists() &&
+                    !File(originalFolder(), "$candidateStem.mp3").exists()
+                ) break
+                candidate = "$stem (${number++})$suffix"
+            }
+            reservedNames += candidate
+            try {
+                beginOriginal(context, candidate, mimeType, extension).also { pending ->
+                    pending.releaseReservation = { synchronized(nameLock) { reservedNames.remove(candidate) } }
+                }
+            } catch (t: Throwable) {
+                reservedNames.remove(candidate)
+                throw t
+            }
+        }
+
+    @Suppress("DEPRECATION")
+    private fun beginOriginal(context: Context, name: String, mimeType: String, extension: String): Pending {
+        requireFreeSpace(
+            StatFs(Environment.getExternalStorageDirectory().path).availableBytes,
+            MIN_FREE_BYTES,
+        )
+        val folder = rawFolder()
+        if (!folder.exists() && !folder.mkdirs()) error("Could not create ${folder.path}")
+        val target = File(folder, name)
+        val part = File(folder, ".$name.part")
+        part.delete()
+        return Pending(
+            context, Uri.fromFile(target), name,
+            part = part, target = target, scanOnCommit = false,
+        )
+    }
+
+    /**
+     * Write one lyrics sidecar beside a special download's audio and return
+     * its uri, or null when it could not be written. Best effort by design:
+     * the audio is already saved by the time this runs, and a sidecar that
+     * fails must not undo it.
+     */
+    fun writeOriginalSidecar(
+        context: Context,
+        extension: String,
+        sidecarName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        folder: File = finalFolder(),
+    ): Uri? = runCatching {
+        // By direct path, so the name is exactly the sidecar's — filing it
+        // through MediaStore as text/plain appended ".txt" to every `.lrc`.
+        folder.mkdirs()
+        val target = File(folder, sidecarName)
+        target.writeBytes(bytes)
+        MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), null, null)
+        Uri.fromFile(target)
+    }.onFailure { Log.w(TAG, "could not write lyrics sidecar $sidecarName: ${it.message}") }.getOrNull()
 }

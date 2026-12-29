@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.Settings
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
@@ -251,6 +253,7 @@ import com.music.bitchord.playback.upgradeQuality
 import com.music.bitchord.playback.revertToOriginal
 import com.music.bitchord.playback.swapToVersion
 import com.music.bitchord.playback.smart.VersionAudioAligner
+import com.music.bitchord.download.DownloadKind
 import com.music.bitchord.download.DownloadSession
 import com.music.bitchord.download.DownloadStore
 import com.music.bitchord.download.MediaTagger
@@ -2346,6 +2349,8 @@ private fun BitChordApp(
      * permission arrives as forty loose tracks.
      */
     var downloadPendingFrom by remember { mutableStateOf<DownloadTarget?>(null) }
+    /** Whether the pending batch is a special download, held for the same round trip. */
+    var downloadPendingOriginal by remember { mutableStateOf(false) }
     val notifyPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { /* Refusing costs the progress notification, not the download. */ }
@@ -2354,12 +2359,14 @@ private fun BitChordApp(
     ) { granted ->
         val songs = downloadPending
         val from = downloadPendingFrom
+        val pendingKind = if (downloadPendingOriginal) DownloadKind.ORIGINAL else DownloadKind.NORMAL
         downloadPending = emptyList()
         downloadPendingFrom = null
+        downloadPendingOriginal = false
         when {
             songs.isEmpty() -> Unit
             granted -> {
-                songs.forEach { Downloads.enqueue(context, it, from?.title) }
+                songs.forEach { Downloads.enqueue(context, it, from?.title, pendingKind) }
                 if (from != null) Downloads.markRequested(from.id, songs.map { it.videoId })
             }
             // The one case where refusing is fatal: below API 29 there is no
@@ -2583,6 +2590,80 @@ private fun BitChordApp(
             song
         }
         startDownload(listOf(withDuration), null)
+    }
+
+    /**
+     * One track as a special download: the rendition it is played in,
+     * saved byte-for-byte to the public folder with its lyrics beside it.
+     *
+     * Deliberately not [startDownload]: that path filters out tracks an
+     * ordinary download already saved, refuses on a metered connection and
+     * records releases — none of which decides a special download, whose
+     * file is a different one in a different folder. Offline Mode is the
+     * one refusal repeated here, so the row can say why instead of failing
+     * inaudibly inside the queue.
+     */
+    val downloadOriginalSong: (Song) -> Unit = { song ->
+        if (AppSettings.offlineMode.value) {
+            Toast.makeText(context, R.string.offline_mode_enabled, Toast.LENGTH_LONG).show()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            !Environment.isExternalStorageManager()
+        ) {
+            // Mandatory for this kind only: it writes by direct path into
+            // Music/BitChord (final MP3 and sidecars, raw audio in its
+            // hidden .bitchord-raw subfolder), which scoped storage refuses
+            // any other way. The system screen is the grant's only door.
+            Toast.makeText(context, R.string.all_files_access_required, Toast.LENGTH_LONG).show()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            )
+            runCatching { context.startActivity(intent) }.onFailure {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            }
+        } else {
+            var withDuration = if (song.durationMillis() <= 0L &&
+                player.song?.videoId == song.videoId && player.durationMs > 0L
+            ) {
+                song.copy(durationText = formatDurationText(player.durationMs))
+            } else {
+                song
+            }
+            // A row reached without artwork saves a coverless file forever;
+            // the playing track's own cover is the backstop already used
+            // for its duration above. The final MP3's art comes from here.
+            if (withDuration.thumbnailUrl.isNullOrBlank()) {
+                player.song?.takeIf { it.videoId == song.videoId }
+                    ?.thumbnailUrl?.takeIf { it.isNotBlank() }
+                    ?.let { withDuration = withDuration.copy(thumbnailUrl = it) }
+            }
+            // A special download always lands in a public folder, so below
+            // API 29 the storage permission is needed whatever the export
+            // setting — the same round trip an ordinary batch takes.
+            val needsStorage = DownloadStore.needsLegacyPermission() &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                ) != PackageManager.PERMISSION_GRANTED
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (needsStorage) {
+                downloadPending = listOf(withDuration)
+                downloadPendingFrom = null
+                downloadPendingOriginal = true
+                storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            } else {
+                Downloads.enqueue(context, withDuration, null, DownloadKind.ORIGINAL)
+            }
+        }
     }
 
     val performQueueBulkAction: suspend (List<Song>, QueueBulkAction) -> Boolean = { songs, action ->
@@ -4857,6 +4938,7 @@ private fun BitChordApp(
                         downloadSong(song)
                     }
                 },
+                onDownloadOriginal = { downloadOriginalSong(song) },
                 // The other direction: a device file going up to the
                 // server. Closed first, unlike a download — progress and
                 // the summary notice live outside the sheet.

@@ -7,6 +7,7 @@ import com.music.bitchord.data.LocaleTags
 import com.music.bitchord.data.lyrics.DownloadedLyrics
 import com.music.bitchord.data.lyrics.LyricsRepository
 import com.music.bitchord.data.lyrics.LyricsTranslation
+import com.music.bitchord.data.lyrics.TranslationEngine
 import com.music.bitchord.data.lyrics.toEnhancedLrc
 import com.music.bitchord.data.lyrics.toLrc
 import com.music.bitchord.data.model.Song
@@ -63,10 +64,35 @@ internal object LyricsTag {
      * [toEnhancedLrc][com.music.bitchord.data.lyrics.toEnhancedLrc] for why
      * they are two fields rather than one.
      */
-    internal class Embeddable(val plain: String, val enhanced: String?)
+    internal class Embeddable(
+        val plain: String,
+        val enhanced: String?,
+        /**
+         * The same lines translated, as LRC — what a special download writes
+         * beside the audio as a sidecar. Null when there is no translation to
+         * write: same language already, or none could be fetched in time.
+         */
+        val translationLrc: String? = null,
+        /** Language tag [translationLrc] is in, for the sidecar's file name. */
+        val translationLanguage: String? = null,
+        /** Label of the database these lyrics came from, for the file's tag. */
+        val lyricsSourceLabel: String? = null,
+        /** Engine that produced [translationLrc], for the file's tag. */
+        val translationEngine: TranslationEngine? = null,
+    ) {
+        /** Original and translation interleaved at each timestamp, for the final MP3's lyrics. */
+        fun bilingualLrc(): String = mergeBilingual(plain, translationLrc)
+    }
 
-    suspend fun forTrack(context: Context, track: Song): Embeddable? {
-        if (!AppSettings.downloadLyrics.value) return null
+    /**
+     * @param force ask even when "save lyrics with downloads" is off. Only the
+     * special download passes this: its button promises the words, and a tap
+     * on it is the listener saying so. The lyric sources the user unticked
+     * are still not asked — that choice is about which services may be
+     * contacted at all, not about this download.
+     */
+    suspend fun forTrack(context: Context, track: Song, force: Boolean = false): Embeddable? {
+        if (!force && !AppSettings.downloadLyrics.value) return null
         val sources = if (AppSettings.syncedLyrics.value) {
             AppSettings.lyricsSources.value
         } else {
@@ -139,19 +165,30 @@ internal object LyricsTag {
             enhancedLrc = enhanced,
             lines = found.lines,
         )
+        var translationLrc: String? = null
+        var translationLanguage: String? = null
+        var translationEngine: TranslationEngine? = null
         try {
-            val translation = withTimeoutOrNull(TRANSLATION_LOOKUP_MS) {
-                LyricsTranslation.translate(
-                    track.videoId,
-                    found.lines,
-                    LocaleTags.translationTarget(
-                        AppSettings.translationLanguage.value,
-                        appLanguageTag(context),
-                    ),
-                )
+            val target = LocaleTags.translationTarget(
+                AppSettings.translationLanguage.value,
+                appLanguageTag(context),
+            )
+            val translation = withTimeoutOrNull(
+                if (force) SPECIAL_TRANSLATION_LOOKUP_MS else TRANSLATION_LOOKUP_MS,
+            ) {
+                LyricsTranslation.translate(track.videoId, found.lines, target)
             }
             if (translation == null || translation == LyricsTranslation.Result.Unavailable) {
                 Log.d(TAG, "translation for ${track.videoId} was not saved for offline use")
+            } else if (translation is LyricsTranslation.Result.Translated) {
+                // Kept here as well as in the store beside the lyrics: the
+                // special download writes it out as a sidecar file the
+                // listener's other players can read, which the app's own
+                // store cannot do.
+                translationLrc = translation.lines.toLrc()
+                    .takeIf { it.isNotBlank() && it.length <= MAX_LRC_CHARS }
+                translationLanguage = target.takeIf { translationLrc != null }
+                translationEngine = translation.engine.takeIf { translationLrc != null }
             }
         } catch (e: CancellationException) {
             throw e
@@ -163,7 +200,14 @@ internal object LyricsTag {
             "saving ${found.source.label} lyrics for ${track.videoId}" +
                 if (enhanced != null) " (word-synced)" else "",
         )
-        return Embeddable(plain = lrc, enhanced = enhanced)
+        return Embeddable(
+            plain = lrc,
+            enhanced = enhanced,
+            translationLrc = translationLrc,
+            translationLanguage = translationLanguage,
+            lyricsSourceLabel = found.source.label,
+            translationEngine = translationEngine,
+        )
     }
 
     private fun appLanguageTag(context: Context): String =
@@ -208,6 +252,39 @@ internal object LyricsTag {
      */
     private const val LOOKUP_MS = 30_000L
 
+    /** Interleave a translation under its original at each timestamp. */
+    internal fun mergeBilingual(plain: String, translated: String?): String {
+        if (translated.isNullOrBlank()) return plain
+        val pattern = Regex("""^\[([0-9]+:[0-9]+(?:\.[0-9]+)?)\](.*)$""")
+        val byTimestamp = LinkedHashMap<String, String>()
+        translated.lineSequence().forEach { line ->
+            val match = pattern.matchEntire(line.trim()) ?: return@forEach
+            byTimestamp[match.groupValues[1]] = match.groupValues[2]
+        }
+        if (byTimestamp.isEmpty()) return plain
+        val out = mutableListOf<String>()
+        plain.lineSequence().forEach { line ->
+            val match = pattern.matchEntire(line.trim())
+            out += line
+            if (match != null) {
+                val stamp = match.groupValues[1]
+                val originalText = match.groupValues[2]
+                val translatedText = byTimestamp[stamp]
+                if (!translatedText.isNullOrBlank() && translatedText != originalText) {
+                    out += "[$stamp]$translatedText"
+                }
+            }
+        }
+        return out.joinToString("\n")
+    }
+
     /** A translation is small; keep a download from waiting on it indefinitely. */
     private const val TRANSLATION_LOOKUP_MS = 8_000L
+
+    /**
+     * A special download's final MP3 carries its lyrics, so its translation
+     * may take longer than an ordinary download's best-effort one — an AI
+     * translation round trip is slower than the dictionary endpoint's.
+     */
+    private const val SPECIAL_TRANSLATION_LOOKUP_MS = 25_000L
 }

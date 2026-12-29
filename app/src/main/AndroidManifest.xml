@@ -61,6 +61,18 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+
+    <!--
+      Only the special ("original") download asks for this, and only when
+      its row is tapped: it writes the raw file, its final MP3 and the
+      lyrics sidecars by direct path into Download/BitChord/full_downloaded,
+      which scoped storage will not let an app do for files it did not
+      create through MediaStore. Granted by the user on the system screen;
+      ordinary downloads never need it.
+    -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
     <!--
       Never requested: the manifest merger adds it on behalf of any library whose
       manifest declares no minSdk (it reads that as targetSdk < 4). The watch

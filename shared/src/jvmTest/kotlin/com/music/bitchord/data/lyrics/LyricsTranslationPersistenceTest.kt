@@ -33,6 +33,7 @@ class LyricsTranslationPersistenceTest {
                 LyricsTranslation.translate("persistent-test-track", source, "es"),
             )
             assertFalse(first.fromCache)
+            assertEquals(TranslationEngine.GOOGLE, first.engine)
             assertEquals("hola", first.lines.single().text)
 
             LyricsTranslation.clearMemoryCache()
@@ -41,6 +42,7 @@ class LyricsTranslationPersistenceTest {
             )
 
             assertTrue(second.fromCache)
+            assertEquals(TranslationEngine.GOOGLE, second.engine)
             assertEquals(first.lines, second.lines)
             assertEquals(1, server.requestCount)
         } finally {

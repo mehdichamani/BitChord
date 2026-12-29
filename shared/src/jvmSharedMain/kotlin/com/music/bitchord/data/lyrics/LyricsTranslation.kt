@@ -20,19 +20,38 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Callback
 import okhttp3.FormBody
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
+
+/**
+ * Which engine produced a translation. Recorded with the answer (see
+ * [LyricsTranslation.Result.Translated]) so a downloaded file can say
+ * honestly who translated its lyrics; null on answers cached before this
+ * field existed.
+ */
+@Serializable
+enum class TranslationEngine {
+    GEMINI,
+    GOOGLE,
+}
 
 /**
  * Lightweight, on-demand lyric translation.
@@ -49,6 +68,7 @@ object LyricsTranslation {
             val lines: List<LyricLine>,
             val sourceLanguage: String,
             val fromCache: Boolean,
+            val engine: TranslationEngine? = null,
         ) : Result
 
         data class SameLanguage(val language: String) : Result
@@ -68,6 +88,20 @@ object LyricsTranslation {
 
     private const val ENDPOINT = "https://translate.googleapis.com/translate_a/single"
     private const val INPUT_TOOLS_ENDPOINT = "https://inputtools.google.com/request"
+
+    /**
+     * The AI translator tried before the dictionary endpoint when a key is
+     * configured. A Flash-Lite class model: lyric lines are short, cost and
+     * latency matter more than reasoning depth, and its measured answer for
+     * a song's lines arrives in a couple of seconds as a strict JSON array.
+     */
+    // Public so an exported file's tag can name the model that translated it.
+    const val GEMINI_MODEL = "gemini-3.5-flash-lite"
+    private const val GEMINI_ENDPOINT =
+        "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_MODEL:generateContent"
+    private const val GEMINI_TIMEOUT_MS = 25_000L
+    private const val GEMINI_CHUNK_LINES = 80
+    private const val GEMINI_CHUNK_CHARS = 6_000
     // Version 3 invalidates answers cached before the Latin-script retry existed;
     // otherwise a song that once came back untranslated would never take the
     // repaired path after the app is updated.
@@ -119,6 +153,21 @@ object LyricsTranslation {
     @Volatile
     internal var translationEndpoint: String = ENDPOINT
 
+    /**
+     * The user's Gemini API key, bound by Android from its encrypted
+     * settings secret. Blank or absent keeps the Google path only — the
+     * key is never compiled in, so a shared build carries nobody's quota.
+     */
+    @Volatile
+    var geminiApiKeyProvider: () -> String? = { null }
+
+    private val geminiClient by lazy {
+        Http.client.newBuilder()
+            .callTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .build()
+    }
+
     internal fun clearMemoryCache() {
         memory.clear()
     }
@@ -136,6 +185,7 @@ object LyricsTranslation {
         val sourceLanguage: String,
         val targetLanguage: String,
         val texts: List<String>,
+        val engine: TranslationEngine? = null,
     )
 
     private data class TextSlot(
@@ -199,6 +249,7 @@ object LyricsTranslation {
                     lines = translated,
                     sourceLanguage = saved.sourceLanguage,
                     fromCache = true,
+                    engine = saved.engine,
                 )
             }
         }
@@ -212,7 +263,10 @@ object LyricsTranslation {
             // Keep the download's own copy in step even when this answer came
             // from the shared cache: the cache may later be trimmed, and this
             // track was asked to keep its lyrics.
-            DownloadedLyrics.saveTranslation(trackId, target, cached.sourceLanguage, rebuilt, lines)
+            DownloadedLyrics.saveTranslation(
+                trackId, target, cached.sourceLanguage, rebuilt, lines,
+                engine = cached.engine,
+            )
             return if (sameLanguage(cached.sourceLanguage, target)) {
                 Result.SameLanguage(cached.sourceLanguage)
             } else {
@@ -220,6 +274,40 @@ object LyricsTranslation {
                     lines = rebuilt,
                     sourceLanguage = cached.sourceLanguage,
                     fromCache = true,
+                    engine = cached.engine,
+                )
+            }
+        }
+
+        // AI translation first (when a key is set): phrasing on sung lines
+        // is consistently better than the dictionary endpoint's. Any failure
+        // — no key, timeout, malformed or misaligned answer — falls through
+        // to the Google path below unchanged. The shared cache above still
+        // wins over both, so a song already translated never spends quota.
+        val gemini = geminiTranslate(slots, target)
+        if (gemini != null) {
+            val (source, texts) = gemini
+            val entry = CachedTranslation(
+                sourceLanguage = source,
+                targetLanguage = target,
+                texts = texts,
+                engine = TranslationEngine.GEMINI,
+            )
+            memory.put(cacheKey, entry)
+            writeCache(cacheKey, entry)
+            val rebuilt = rebuild(lines, slots, texts)
+            DownloadedLyrics.saveTranslation(
+                trackId, target, source, rebuilt, lines,
+                engine = TranslationEngine.GEMINI,
+            )
+            return if (sameLanguage(source, target)) {
+                Result.SameLanguage(source)
+            } else {
+                Result.Translated(
+                    lines = rebuilt,
+                    sourceLanguage = source,
+                    fromCache = false,
+                    engine = TranslationEngine.GEMINI,
                 )
             }
         }
@@ -270,6 +358,7 @@ object LyricsTranslation {
             sourceLanguage = source,
             targetLanguage = target,
             texts = translated,
+            engine = TranslationEngine.GOOGLE,
         )
         memory.put(cacheKey, entry)
         writeCache(cacheKey, entry)
@@ -277,7 +366,10 @@ object LyricsTranslation {
         val rebuilt = rebuild(lines, slots, translated)
         // A downloaded track keeps this answer in its own store, where neither
         // the cache's size cap nor its eviction can take it away.
-        DownloadedLyrics.saveTranslation(trackId, target, source, rebuilt, lines)
+        DownloadedLyrics.saveTranslation(
+            trackId, target, source, rebuilt, lines,
+            engine = TranslationEngine.GOOGLE,
+        )
 
         return if (sameLanguage(source, target)) {
             Result.SameLanguage(source)
@@ -286,9 +378,141 @@ object LyricsTranslation {
                 lines = rebuilt,
                 sourceLanguage = source,
                 fromCache = false,
+                engine = TranslationEngine.GOOGLE,
             )
         }
     }
+
+    /**
+     * Translate [slots] with Gemini, in order-preserving chunks, or null
+     * when no key is configured or any chunk fails — the caller then takes
+     * the Google path, so an AI outage costs nothing but the attempt.
+     */
+    private suspend fun geminiTranslate(
+        slots: List<TextSlot>,
+        target: String,
+    ): Pair<String, List<String>>? {
+        val apiKey = runCatching { geminiApiKeyProvider() }.getOrNull()?.trim().orEmpty()
+        if (apiKey.isBlank() || slots.isEmpty()) return null
+        val chunks = mutableListOf<List<TextSlot>>()
+        var current = mutableListOf<TextSlot>()
+        var chars = 0
+        for (slot in slots) {
+            val len = slot.text.length + 16
+            if (current.isNotEmpty() &&
+                (current.size >= GEMINI_CHUNK_LINES || chars + len > GEMINI_CHUNK_CHARS)
+            ) {
+                chunks += current
+                current = mutableListOf()
+                chars = 0
+            }
+            current += slot
+            chars += len
+        }
+        if (current.isNotEmpty()) chunks += current
+        val all = mutableListOf<String>()
+        var source = ""
+        for (chunk in chunks) {
+            val answer = withTimeoutOrNull(GEMINI_TIMEOUT_MS) {
+                geminiChunk(chunk, target, apiKey)
+            } ?: return null
+            source = answer.first
+            all += answer.second
+        }
+        return if (all.size == slots.size) source to all else null
+    }
+
+    private suspend fun geminiChunk(
+        chunk: List<TextSlot>,
+        target: String,
+        apiKey: String,
+    ): Pair<String, List<String>>? {
+        val prompt = buildString {
+            append("Translate each of these lyric lines to language \"").append(target).append("\". ")
+            append("Return ONLY a JSON object with \"source_language\" (code of the language the lines are written in) ")
+            append("and \"lines\" (array of translated strings, exactly ").append(chunk.size)
+            append(" items, same order, one per input line). Do not merge, split, add or omit lines. No explanations.\nLines:\n")
+            append(json.encodeToString(chunk.map { it.text }))
+        }
+        val schema = JsonObject(
+            mapOf(
+                "type" to JsonPrimitive("OBJECT"),
+                "properties" to JsonObject(
+                    mapOf(
+                        "source_language" to JsonObject(mapOf("type" to JsonPrimitive("STRING"))),
+                        "lines" to JsonObject(
+                            mapOf(
+                                "type" to JsonPrimitive("ARRAY"),
+                                "items" to JsonObject(mapOf("type" to JsonPrimitive("STRING"))),
+                            ),
+                        ),
+                    ),
+                ),
+                "required" to JsonArray(
+                    listOf(JsonPrimitive("source_language"), JsonPrimitive("lines")),
+                ),
+            ),
+        )
+        val payload = JsonObject(
+            mapOf(
+                "contents" to JsonArray(
+                    listOf(
+                        JsonObject(
+                            mapOf(
+                                "parts" to JsonArray(
+                                    listOf(JsonObject(mapOf("text" to JsonPrimitive(prompt)))),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+                "generationConfig" to JsonObject(
+                    mapOf(
+                        "temperature" to JsonPrimitive(0.2),
+                        "responseMimeType" to JsonPrimitive("application/json"),
+                        "responseSchema" to schema,
+                    ),
+                ),
+            ),
+        )
+        val request = Request.Builder()
+            .url(GEMINI_ENDPOINT)
+            .header("x-goog-api-key", apiKey)
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        val response = try {
+            geminiClient.newCall(request).awaitBody()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IOException) {
+            return null
+        }
+        return runCatching {
+            val root = json.parseToJsonElement(response).jsonObject
+            val text = root["candidates"]?.jsonArray?.firstOrNull()
+                ?.jsonObject?.get("content")?.jsonObject?.get("parts")?.jsonArray?.firstOrNull()
+                ?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+                ?: return@runCatching null
+            parseGeminiAnswer(text, chunk.size)
+        }.getOrNull()
+    }
+
+    /**
+     * A Gemini answer cut to (source language, lines), or null unless it is
+     * exactly the shape, count and non-blankness the caller was promised —
+     * a misaligned answer would put the wrong words on the wrong lines, so
+     * it is worthless rather than merely imperfect.
+     */
+    internal fun parseGeminiAnswer(text: String, expected: Int): Pair<String, List<String>>? = runCatching {
+        val root = json.parseToJsonElement(text).jsonObject
+        val source = root["source_language"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val lines = root["lines"]?.jsonArray?.map { it.jsonPrimitive.content }
+        if (source.isBlank() || lines == null || lines.size != expected || lines.any { it.isBlank() }) {
+            null
+        } else {
+            source to lines
+        }
+    }.getOrNull()
 
     suspend fun romanize(
         trackId: String,

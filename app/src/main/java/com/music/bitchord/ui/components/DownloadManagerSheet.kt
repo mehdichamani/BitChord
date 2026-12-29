@@ -59,6 +59,7 @@ import coil3.compose.AsyncImage
 import com.music.bitchord.R
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.artworkAt
+import com.music.bitchord.download.DownloadKind
 import com.music.bitchord.download.DownloadProgress
 import com.music.bitchord.download.DownloadSession
 import com.music.bitchord.download.Downloads
@@ -242,7 +243,13 @@ fun DownloadManagerPage(
                                 // row would drop it from the list, which is the
                                 // one thing this page exists to still be showing.
                                 items.filterNot { it.progress.settled }
-                                    .forEach { Downloads.cancel(it.videoId) }
+                                    .forEach { item ->
+                                        if (item.original) {
+                                            Downloads.cancelOriginal(item.song.videoId)
+                                        } else {
+                                            Downloads.cancel(item.videoId)
+                                        }
+                                    }
                             },
                         ) {
                             Text(stringResource(R.string.cancel_all))
@@ -286,8 +293,18 @@ fun DownloadManagerPage(
         items(items, key = { it.videoId }) { item ->
             DownloadManagerRow(
                 item = item,
-                onCancel = { Downloads.cancel(item.videoId) },
-                onRetry = { Downloads.enqueue(context, item.song, item.from) },
+                onCancel = {
+                    if (item.original) Downloads.cancelOriginal(item.song.videoId)
+                    else Downloads.cancel(item.videoId)
+                },
+                onRetry = {
+                    Downloads.enqueue(
+                        context,
+                        item.song,
+                        item.from,
+                        if (item.original) DownloadKind.ORIGINAL else DownloadKind.NORMAL,
+                    )
+                },
             )
         }
     }
